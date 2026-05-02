@@ -78,6 +78,11 @@ type Local struct {
 	GitCMD     bool   `yaml:"gitcmd"`
 }
 
+// WebUIConfig holds web interface settings.
+type WebUIConfig struct {
+	Addr string `yaml:"addr"`
+}
+
 // Conf TODO.
 type Conf struct {
 	Source      Source      `yaml:"source"`
@@ -86,6 +91,7 @@ type Conf struct {
 	GitCMD      bool        `yaml:"gitcmd"`
 	Log         Logging     `yaml:"log"`
 	Metrics     Metrics     `yaml:"metrics"`
+	WebUI       WebUIConfig `yaml:"webui"`
 }
 
 // PrometheusConfig TODO.
