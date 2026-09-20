@@ -562,6 +562,8 @@ destination:
 }
 
 func TestReadConfigFileWithErrSetupStates(t *testing.T) {
+	t.Parallel()
+
 	file := t.TempDir() + "/conf.yml"
 	if _, err := readConfigFileWithErr(file); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("missing config: %v", err)
