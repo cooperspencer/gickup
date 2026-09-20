@@ -51,6 +51,7 @@ import (
 )
 
 var cli struct {
+	WebUI       string   `flag name:"webui" placeholder:"ADDR" help:"Start the web interface at this address, even without a configuration file (e.g. :8080; overrides webui.addr)."`
 	Configfiles []string `arg name:"conf" help:"Path to the configfile." default:"conf.yml"`
 	Version     bool     `flag name:"version" help:"Show version."`
 	Dry         bool     `flag name:"dryrun" help:"Make a dry-run."`
@@ -1484,6 +1485,9 @@ func playsForever(c *cron.Cron, conffiles []string, confs []*types.Conf) bool {
 		readFailed := false
 		for _, f := range conffiles {
 			parsed, err := readConfigFileWithErr(f)
+			if errors.Is(err, os.ErrNotExist) && cli.WebUI != "" {
+				continue
+			}
 			if err != nil {
 				log.Error().
 					Str("stage", "readconfig").
@@ -1495,7 +1499,7 @@ func playsForever(c *cron.Cron, conffiles []string, confs []*types.Conf) bool {
 			checkconfigs = append(checkconfigs, parsed...)
 		}
 
-		if readFailed || len(checkconfigs) == 0 {
+		if readFailed || (len(checkconfigs) == 0 && cli.WebUI == "") {
 			if !readFailed {
 				log.Warn().Str("stage", "readconfig").Msg("config reload produced no valid configurations; keeping previous config")
 			}
@@ -1597,7 +1601,9 @@ func main() {
 
 	var webuiOnce sync.Once
 	var webuiAddr string
-	_ = webuiAddr // will be set from config
+	if cli.WebUI != "" {
+		webuiAddr = cli.WebUI
+	}
 
 	init := true
 	for {
@@ -1614,7 +1620,17 @@ func main() {
 			cli.Configfiles[i] = absf
 			base := filepath.Base(absf)
 			before := len(confs)
-			confs = append(confs, readConfigFile(absf)...)
+			loaded, err := readConfigFileWithErr(absf)
+			if err != nil {
+				if cli.WebUI == "" {
+					log.Fatal().Err(err).Str("file", absf).Msg("Cannot read configuration")
+				}
+				if !errors.Is(err, os.ErrNotExist) {
+					log.Error().Err(err).Str("file", absf).Msg("Repair configuration in the web interface")
+				}
+			} else {
+				confs = append(confs, loaded...)
+			}
 			added := len(confs) - before
 			for j := 0; j < added; j++ {
 				if added > 1 {
@@ -1625,10 +1641,20 @@ func main() {
 			}
 		}
 
+		if cli.WebUI != "" {
+			webui.Global.SetConfigFiles(cli.Configfiles)
+			webuiOnce.Do(func() { go webui.Serve(webuiAddr) })
+		}
 		if len(confs) == 0 {
-			log.Fatal().
-				Str("stage", "readconfig").
-				Msg("no valid configuration found")
+			if cli.WebUI == "" {
+				log.Fatal().
+					Str("stage", "readconfig").
+					Msg("no valid configuration found; use --webui :8080 to create one in the browser")
+			}
+			webui.Global.SetConfigs(nil)
+			webui.Global.SetRunFunc(nil)
+			time.Sleep(5 * time.Second)
+			continue
 		}
 
 		inheritConfigValues(confs)

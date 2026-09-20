@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -557,5 +558,27 @@ destination:
 	}
 	if len(confs[0].Destination.Local) != 1 || !confs[0].Destination.Local[0].GitCMD {
 		t.Fatalf("expected destination.local[0].gitcmd: true, got %+v", confs[0].Destination.Local)
+	}
+}
+
+func TestReadConfigFileWithErrSetupStates(t *testing.T) {
+	file := t.TempDir() + "/conf.yml"
+	if _, err := readConfigFileWithErr(file); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing config: %v", err)
+	}
+	for _, content := range []string{"", "# empty config\n", "{}"} {
+		if err := os.WriteFile(file, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		confs, err := readConfigFileWithErr(file)
+		if err != nil || len(confs) != 0 {
+			t.Fatalf("empty config: %v, %v", confs, err)
+		}
+	}
+	if err := os.WriteFile(file, []byte("source: ["), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readConfigFileWithErr(file); err == nil {
+		t.Fatal("invalid configuration accepted")
 	}
 }
