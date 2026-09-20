@@ -611,6 +611,17 @@ func backup(repos []types.Repo, conf *types.Conf) {
 
 				prometheus.RepoSuccess.WithLabelValues(r.Hoster, r.Name, r.Owner, "webdav", d.Url).Set(float64(status))
 				prometheus.DestinationBackupsComplete.WithLabelValues("webdav").Inc()
+				webui.Global.Record(webui.BackupEntry{
+					Timestamp:  repotime,
+					RepoName:   r.Name,
+					RepoURL:    r.URL,
+					Owner:      r.Owner,
+					Hoster:     r.Hoster,
+					DestType:   "webdav",
+					DestAddr:   d.Url,
+					Status:     webui.StatusFromInt(status),
+					DurationMs: time.Since(repotime).Milliseconds(),
+				})
 			}
 		}
 
@@ -1306,6 +1317,17 @@ func backup(repos []types.Repo, conf *types.Conf) {
 
 				prometheus.RepoSuccess.WithLabelValues(r.Hoster, r.Name, r.Owner, "radicle", radhome).Set(float64(status))
 				prometheus.DestinationBackupsComplete.WithLabelValues("radicle").Inc()
+				webui.Global.Record(webui.BackupEntry{
+					Timestamp:  repotime,
+					RepoName:   r.Name,
+					RepoURL:    r.URL,
+					Owner:      r.Owner,
+					Hoster:     r.Hoster,
+					DestType:   "radicle",
+					DestAddr:   radhome,
+					Status:     webui.StatusFromInt(status),
+					DurationMs: time.Since(repotime).Milliseconds(),
+				})
 			}
 		}
 
@@ -1314,6 +1336,8 @@ func backup(repos []types.Repo, conf *types.Conf) {
 }
 
 func runBackup(conf *types.Conf, num int) {
+	webui.Global.BeginRun()
+	defer webui.Global.EndRun()
 	log.Info().Msg("Backup run starting")
 
 	startErrors := logger.GetErrorCount()
