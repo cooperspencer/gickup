@@ -5,6 +5,7 @@ package local
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -51,7 +52,7 @@ func requireGit(t *testing.T) string {
 func runGit(t *testing.T, git, dir string, args ...string) {
 	t.Helper()
 
-	cmd := exec.Command(git, args...)
+	cmd := exec.CommandContext(context.Background(), git, args...)
 	cmd.Dir = dir
 
 	out, err := cmd.CombinedOutput()
