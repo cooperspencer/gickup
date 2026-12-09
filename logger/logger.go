@@ -75,6 +75,11 @@ func GetExitCode() int32 {
 	return exitcode
 }
 
+// ResetExitCode clears the recorded error state. Only meant for tests.
+func ResetExitCode() {
+	atomic.StoreInt32(&exitcode, 0)
+}
+
 func (h *ErrorHook) Run(_ *zerolog.Event, level zerolog.Level, _ string) {
 	if level == zerolog.ErrorLevel {
 		atomic.StoreInt32(&exitcode, 1)

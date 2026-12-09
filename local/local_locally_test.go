@@ -1,0 +1,384 @@
+package local
+
+// These tests change package globals (log.Logger, PATH, exit code), so none of
+// them may run in parallel.
+
+import (
+	"bytes"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+
+	"github.com/cooperspencer/gickup/logger"
+	"github.com/cooperspencer/gickup/types"
+	"github.com/rs/zerolog"
+	"github.com/rs/zerolog/log"
+)
+
+const (
+	noSpaceMsg = "fatal: write error: No space left on device"
+	// Mirror + Structured is how the repos are laid out on disk in production.
+	testRepoName = "example.com/owner/repo.git"
+)
+
+func requireGit(t *testing.T) string {
+	t.Helper()
+
+	if runtime.GOOS == "windows" {
+		t.Skip("uses shell scripts")
+	}
+
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git is not installed")
+	}
+
+	// Keep the user's git config (e.g. commit signing) out of the tests.
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_AUTHOR_NAME", "test")
+	t.Setenv("GIT_AUTHOR_EMAIL", "test@example.com")
+	t.Setenv("GIT_COMMITTER_NAME", "test")
+	t.Setenv("GIT_COMMITTER_EMAIL", "test@example.com")
+
+	return git
+}
+
+func runGit(t *testing.T, git, dir string, args ...string) {
+	t.Helper()
+
+	cmd := exec.Command(git, args...)
+	cmd.Dir = dir
+
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+}
+
+func initBare(t *testing.T, git, dir string) {
+	t.Helper()
+
+	runGit(t, git, "", "init", "--bare", "-q", dir)
+	runGit(t, git, "", "-C", dir, "symbolic-ref", "HEAD", "refs/heads/main")
+}
+
+// newRemote creates a bare repo and returns its file:// URL and directory.
+func newRemote(t *testing.T, git string, withCommit bool) (string, string) {
+	t.Helper()
+
+	dir := filepath.Join(t.TempDir(), "remote.git")
+	initBare(t, git, dir)
+
+	if withCommit {
+		work := t.TempDir()
+		runGit(t, git, work, "init", "-q")
+
+		if err := os.WriteFile(filepath.Join(work, "file.txt"), []byte("hello"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		runGit(t, git, work, "add", ".")
+		runGit(t, git, work, "commit", "-q", "-m", "init")
+		runGit(t, git, work, "push", "-q", dir, "HEAD:refs/heads/main")
+	}
+
+	return "file://" + dir, dir
+}
+
+// emptyRemote replaces the remote with a repo that has no refs.
+func emptyRemote(t *testing.T, git, dir string) {
+	t.Helper()
+
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+
+	initBare(t, git, dir)
+}
+
+// fakeGit puts a `git` first on PATH that fails like a full disk for every
+// command containing one of failing, no-ops `git lfs` / `git lfs fetch` (so
+// git-lfs doesn't have to be installed), and hands everything else to real git.
+func fakeGit(t *testing.T, realGit string, failing ...string) {
+	t.Helper()
+
+	var script strings.Builder
+
+	script.WriteString("#!/bin/sh\nargs=\" $* \"\n")
+
+	for _, f := range failing {
+		fmt.Fprintf(&script, "case \"$args\" in *\" %s \"*) echo %q >&2; exit 128;; esac\n", f, noSpaceMsg)
+	}
+
+	script.WriteString("case \"$args\" in \" lfs \"|*\" lfs fetch \"*) exit 0;; esac\n")
+	fmt.Fprintf(&script, "exec %q \"$@\"\n", realGit)
+
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "git"), []byte(script.String()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+// captureLogs routes the package logger into a buffer with the same ErrorHook
+// that production attaches, and resets the exit code.
+func captureLogs(t *testing.T) *bytes.Buffer {
+	t.Helper()
+
+	buf := &bytes.Buffer{}
+	oldLogger, oldDelay := log.Logger, retryDelay
+
+	log.Logger = zerolog.New(buf).Hook(&logger.ErrorHook{})
+	retryDelay = 0
+
+	logger.ResetExitCode()
+
+	t.Cleanup(func() {
+		log.Logger = oldLogger
+		retryDelay = oldDelay
+
+		logger.ResetExitCode()
+	})
+
+	return buf
+}
+
+func logLines(buf *bytes.Buffer, level string) []string {
+	var lines []string
+
+	for _, line := range strings.Split(buf.String(), "\n") {
+		if strings.Contains(line, fmt.Sprintf(`"level":%q`, level)) {
+			lines = append(lines, line)
+		}
+	}
+
+	return lines
+}
+
+func testRepo(url string) types.Repo {
+	return types.Repo{Name: "repo", Hoster: "example.com", Owner: "owner", URL: url}
+}
+
+func testLocal(t *testing.T, lfs bool) types.Local {
+	t.Helper()
+
+	return types.Local{Path: t.TempDir(), Structured: true, Mirror: true, LFS: lfs}
+}
+
+// existingMirror simulates a repo that was backed up on an earlier run.
+func existingMirror(t *testing.T, git, url string, l types.Local) {
+	t.Helper()
+
+	runGit(t, git, "", "clone", "-q", "--mirror", url, filepath.Join(l.Path, testRepoName))
+}
+
+func assertFailureLogged(t *testing.T, buf *bytes.Buffer, got bool, wantInError ...string) {
+	t.Helper()
+
+	if got {
+		t.Error("Locally() = true, want false")
+	}
+
+	if code := logger.GetExitCode(); code != 1 {
+		t.Errorf("exit code = %d, want 1", code)
+	}
+
+	for _, line := range logLines(buf, "error") {
+		matches := strings.Contains(line, testRepoName)
+		for _, want := range wantInError {
+			matches = matches && strings.Contains(line, want)
+		}
+
+		if matches {
+			return
+		}
+	}
+
+	t.Errorf("no error-level log with %q and %q, logs:\n%s", testRepoName, wantInError, buf)
+}
+
+func assertRetriesAreWarnings(t *testing.T, buf *bytes.Buffer) {
+	t.Helper()
+
+	retries := 0
+
+	for _, line := range logLines(buf, "warn") {
+		if strings.Contains(line, "retry") {
+			retries++
+		}
+	}
+
+	if retries != 4 {
+		t.Errorf("retry warnings = %d, want 4, logs:\n%s", retries, buf)
+	}
+
+	for _, line := range logLines(buf, "error") {
+		if strings.Contains(line, "retry") {
+			t.Errorf("retry logged as error: %s", line)
+		}
+	}
+}
+
+//nolint:paralleltest // Mutates globals.
+func TestLocallyUpdateFailureIsError(t *testing.T) {
+	git := requireGit(t)
+	url, _ := newRemote(t, git, true)
+	l := testLocal(t, true)
+	existingMirror(t, git, url, l)
+	fakeGit(t, git, "fetch --all")
+	buf := captureLogs(t)
+
+	got := Locally(testRepo(url), l, false)
+
+	assertFailureLogged(t, buf, got, "No space left on device")
+	assertRetriesAreWarnings(t, buf)
+}
+
+//nolint:paralleltest // Mutates globals.
+func TestLocallyCloneFailureIsError(t *testing.T) {
+	git := requireGit(t)
+	url, _ := newRemote(t, git, true)
+	l := testLocal(t, true)
+	fakeGit(t, git, "clone")
+	buf := captureLogs(t)
+
+	got := Locally(testRepo(url), l, false)
+
+	assertFailureLogged(t, buf, got, "No space left on device")
+	assertRetriesAreWarnings(t, buf)
+}
+
+//nolint:paralleltest // Mutates globals.
+func TestLocallyLFSFetchFailureIsError(t *testing.T) {
+	git := requireGit(t)
+	url, _ := newRemote(t, git, true)
+	l := testLocal(t, true)
+	existingMirror(t, git, url, l)
+	// the plain fetch succeeds, only the LFS download fails
+	fakeGit(t, git, "lfs fetch")
+	buf := captureLogs(t)
+
+	got := Locally(testRepo(url), l, false)
+
+	assertFailureLogged(t, buf, got, "No space left on device")
+}
+
+//nolint:paralleltest // Mutates globals.
+func TestLocallyRepositoryNotFoundIsError(t *testing.T) {
+	requireGit(t)
+
+	missing := "file://" + filepath.Join(t.TempDir(), "missing.git")
+	buf := captureLogs(t)
+
+	got := Locally(testRepo(missing), testLocal(t, false), false)
+
+	assertFailureLogged(t, buf, got)
+}
+
+//nolint:paralleltest // Mutates globals.
+func TestLocallyPathIsFileIsError(t *testing.T) {
+	git := requireGit(t)
+	url, _ := newRemote(t, git, true)
+	l := testLocal(t, false)
+
+	target := filepath.Join(l.Path, testRepoName)
+	if err := os.MkdirAll(filepath.Dir(target), 0o777); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(target, []byte("not a repo"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	buf := captureLogs(t)
+
+	got := Locally(testRepo(url), l, false)
+
+	assertFailureLogged(t, buf, got, "is a file")
+}
+
+//nolint:paralleltest // Mutates globals.
+func TestLocallySuccessIsNotError(t *testing.T) {
+	for _, lfs := range []bool{false, true} {
+		t.Run(fmt.Sprintf("lfs=%v", lfs), func(t *testing.T) {
+			git := requireGit(t)
+			url, _ := newRemote(t, git, true)
+			l := testLocal(t, lfs)
+			fakeGit(t, git)
+			buf := captureLogs(t)
+
+			// first run clones, second run finds nothing new
+			for run := 1; run <= 2; run++ {
+				if !Locally(testRepo(url), l, false) {
+					t.Fatalf("run %d: Locally() = false, want true, logs:\n%s", run, buf)
+				}
+			}
+
+			if code := logger.GetExitCode(); code != 0 {
+				t.Errorf("exit code = %d, want 0, logs:\n%s", code, buf)
+			}
+
+			if lines := logLines(buf, "error"); len(lines) > 0 {
+				t.Errorf("unexpected error logs: %v", lines)
+			}
+		})
+	}
+}
+
+// An empty remote is deliberately a warning (upstream #310): a repo that was
+// never cloned has nothing to lose.
+//
+//nolint:paralleltest // Mutates globals.
+func TestLocallyEmptyRemoteOnCloneIsWarning(t *testing.T) {
+	git := requireGit(t)
+	url, _ := newRemote(t, git, false)
+	buf := captureLogs(t)
+
+	Locally(testRepo(url), testLocal(t, false), false)
+
+	if code := logger.GetExitCode(); code != 0 {
+		t.Errorf("exit code = %d, want 0, logs:\n%s", code, buf)
+	}
+
+	warned := false
+
+	for _, line := range logLines(buf, "warn") {
+		warned = warned || strings.Contains(line, "remote repository is empty")
+	}
+
+	if !warned {
+		t.Errorf("no warning about the empty remote, logs:\n%s", buf)
+	}
+}
+
+// A repo that was backed up before and is empty now was probably wiped
+// upstream, which must not pass silently.
+//
+//nolint:paralleltest // Mutates globals.
+func TestLocallyRemoteEmptiedAfterCloneIsError(t *testing.T) {
+	for _, lfs := range []bool{false, true} {
+		t.Run(fmt.Sprintf("lfs=%v", lfs), func(t *testing.T) {
+			git := requireGit(t)
+			url, dir := newRemote(t, git, true)
+			l := testLocal(t, lfs)
+			fakeGit(t, git)
+			buf := captureLogs(t)
+
+			if !Locally(testRepo(url), l, false) {
+				t.Fatalf("initial backup failed, logs:\n%s", buf)
+			}
+
+			emptyRemote(t, git, dir)
+
+			got := Locally(testRepo(url), l, false)
+
+			assertFailureLogged(t, buf, got, "remote repository is empty")
+		})
+	}
+}
