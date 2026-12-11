@@ -31,7 +31,7 @@ RUN addgroup -g 65532 gickup \
     && mkdir -p /home/gickup/.ssh \
     && chmod 755 /home/gickup \
     && chmod 700 /home/gickup/.ssh \
-    && chown -R 65532:65532 /home/gickup
+    && chown 65532:65532 /home/gickup /home/gickup/.ssh
 
 ENV HOME=/home/gickup
 WORKDIR /home/gickup
