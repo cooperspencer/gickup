@@ -75,6 +75,14 @@ wget https://raw.githubusercontent.com/cooperspencer/gickup/main/docker-compose.
 nano conf.yml # Make your config here
 docker-compose up
 ```
+
+### Rootless Docker images
+Rootless images run as non-root user `65532:65532` (home directory `/home/gickup`) and are published with the `-rootless` tag suffix for both Alpine and Ubuntu variants:
+- Alpine: `buddyspencer/gickup:latest-rootless`, `buddyspencer/gickup:<version>-rootless`, `buddyspencer/gickup:dev-rootless`
+- Ubuntu: `buddyspencer/gickup:ubuntu-latest-rootless`, `buddyspencer/gickup:ubuntu-<version>-rootless`, `buddyspencer/gickup:ubuntu-dev-rootless`
+
+Make sure mounted config, SSH key, and backup volumes are accessible to UID/GID `65532:65532` (or pass `--user <uid>:<gid>`).
+
 ## Compile the binary version
 `go build .`
 
@@ -86,6 +94,13 @@ nano docker-compose.yml # Uncomment the Build
 nano conf.yml # Make your config here
 docker-compose build
 docker-compose up
+```
+
+To build the rootless image locally:
+```bash
+docker build --target rootless -t gickup:rootless .
+# or for Ubuntu:
+docker build -f Dockerfile.ubuntu --target rootless -t gickup:ubuntu-rootless .
 ```
 
 ## Questions?
