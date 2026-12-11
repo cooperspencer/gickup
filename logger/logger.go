@@ -72,7 +72,7 @@ func CreateSubLogger(args ...string) zerolog.Logger {
 type ErrorHook struct{}
 
 func GetExitCode() int32 {
-	return exitcode
+	return atomic.LoadInt32(&exitcode)
 }
 
 // ResetExitCode clears the recorded error state. Only meant for tests.
