@@ -2,10 +2,81 @@ package gitcmd
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 )
+
+// failingGit returns a GitCmd whose "git" prints msg to stderr and exits 128.
+func failingGit(t *testing.T, msg string) GitCmd {
+	t.Helper()
+
+	if runtime.GOOS == "windows" {
+		t.Skip("uses shell scripts")
+	}
+
+	script := filepath.Join(t.TempDir(), "git")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\necho '"+msg+"' >&2\nexit 128\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	return GitCmd{CMD: script}
+}
+
+func TestWrappersReturnGitStderr(t *testing.T) {
+	t.Parallel()
+
+	const msg = "fatal: write error: No space left on device"
+
+	g := failingGit(t, msg)
+	dir := t.TempDir()
+
+	calls := map[string]func() error{
+		"Clone":      func() error { return g.Clone("https://example.com/r.git", dir, true, true, nil) },
+		"Pull":       func() error { return g.Pull(true, true, dir, nil) },
+		"Fetch":      func() error { return g.Fetch(dir, nil) },
+		"LFSFetch":   func() error { return g.LFSFetch(dir, nil) },
+		"MirrorPull": func() error { return g.MirrorPull(dir, nil) },
+		"NewRemote":  func() error { return g.NewRemote("origin", "https://example.com/r.git", dir) },
+	}
+
+	for name, call := range calls {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			err := call()
+			if err == nil {
+				t.Fatal("expected an error")
+			}
+
+			if err.Error() != msg {
+				t.Errorf("error = %q, want %q", err.Error(), msg)
+			}
+		})
+	}
+}
+
+func TestWrapperErrorDoesNotLeakPassword(t *testing.T) {
+	t.Parallel()
+
+	g := failingGit(t, "fatal: unable to access 'https://user:s3cretpw@example.com/r.git/': denied")
+
+	err := g.Fetch(t.TempDir(), &Auth{Username: "user", Password: "s3cretpw"})
+	if err == nil {
+		t.Fatal("expected an error")
+	}
+
+	if strings.Contains(err.Error(), "s3cretpw") {
+		t.Errorf("password leaked into error: %q", err.Error())
+	}
+
+	if !strings.Contains(err.Error(), "denied") {
+		t.Errorf("git's message was lost: %q", err.Error())
+	}
+}
 
 func expectedAuthEnv(username, password string) []string {
 	return []string{

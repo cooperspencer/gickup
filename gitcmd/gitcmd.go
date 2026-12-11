@@ -61,6 +61,31 @@ func (g GitCmd) Command(ctx context.Context, auth *Auth, args ...string) *exec.C
 	return cmd
 }
 
+// run executes cmd and, if it exits non-zero, returns git's own output as the
+// error instead of a bare "exit status 128". The output is for humans only;
+// callers must decide on success or failure by the error being non-nil.
+func run(cmd *exec.Cmd, auth *Auth) error {
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			msg := strings.TrimSuffix(string(output), "\n")
+			if msg == "" {
+				return err
+			}
+			// Credentials are passed via env and should never be echoed by git,
+			// but this output ends up in logs, so make sure.
+			if auth != nil && auth.Password != "" {
+				msg = strings.ReplaceAll(msg, auth.Password, "***")
+			}
+
+			return fmt.Errorf("%s", msg)
+		}
+	}
+
+	return err
+}
+
 func (g GitCmd) Clone(url, reponame string, bare bool, mirror bool, auth *Auth) error {
 	args := []string{"clone", url, reponame}
 	if bare {
@@ -70,7 +95,7 @@ func (g GitCmd) Clone(url, reponame string, bare bool, mirror bool, auth *Auth) 
 		args = append(args, "--mirror")
 	}
 	cmd := g.Command(context.Background(), auth, args...)
-	return cmd.Run()
+	return run(cmd, auth)
 }
 
 func (g GitCmd) Pull(bare bool, mirror bool, repopath string, auth *Auth) error {
@@ -81,7 +106,7 @@ func (g GitCmd) Pull(bare bool, mirror bool, repopath string, auth *Auth) error 
 		args = []string{"-C", repopath, "pull", "--all"}
 	}
 	cmd := g.Command(context.Background(), auth, args...)
-	return cmd.Run()
+	return run(cmd, auth)
 }
 
 func (g GitCmd) Fetch(path string, auth *Auth) error {
@@ -91,7 +116,7 @@ func (g GitCmd) Fetch(path string, auth *Auth) error {
 	}
 	args := []string{"-C", path, "fetch", "--all", "--tags"}
 	cmd := g.Command(context.Background(), auth, args...)
-	return cmd.Run()
+	return run(cmd, auth)
 }
 
 func (g GitCmd) LFSFetch(path string, auth *Auth) error {
@@ -101,7 +126,7 @@ func (g GitCmd) LFSFetch(path string, auth *Auth) error {
 	}
 	args := []string{"-C", path, "lfs", "fetch", "--all"}
 	cmd := g.Command(context.Background(), auth, args...)
-	return cmd.Run()
+	return run(cmd, auth)
 }
 
 func (g GitCmd) MirrorPull(path string, auth *Auth) error {
@@ -111,7 +136,7 @@ func (g GitCmd) MirrorPull(path string, auth *Auth) error {
 	}
 	args := []string{"-C", path, "pull", "--all", "--tags"}
 	cmd := g.Command(context.Background(), auth, args...)
-	return cmd.Run()
+	return run(cmd, auth)
 }
 
 func (g GitCmd) NewRemote(name, url, path string) error {
@@ -122,7 +147,7 @@ func (g GitCmd) NewRemote(name, url, path string) error {
 	args := []string{"-C", path, "remote", "add", name, url}
 	cmd := g.Command(context.Background(), nil, args...)
 
-	return cmd.Run()
+	return run(cmd, nil)
 }
 
 func (g GitCmd) Push(path, remote string, auth *Auth) error {

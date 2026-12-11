@@ -38,4 +38,20 @@ func TestErrorHookSetsExitCode(t *testing.T) {
 	if got := GetExitCode(); got != 1 {
 		t.Fatalf("GetExitCode() after error = %d, want 1", got)
 	}
+
+	ResetExitCode()
+	if got := GetExitCode(); got != 0 {
+		t.Fatalf("GetExitCode() after reset = %d, want 0", got)
+	}
+}
+
+//nolint:paralleltest // Mutates package-global exitcode and must remain serial.
+func TestWarnDoesNotSetExitCode(t *testing.T) {
+	ResetExitCode()
+	hook := ErrorHook{}
+
+	hook.Run(nil, zerolog.WarnLevel, "warn")
+	if got := GetExitCode(); got != 0 {
+		t.Fatalf("GetExitCode() after warn = %d, want 0", got)
+	}
 }

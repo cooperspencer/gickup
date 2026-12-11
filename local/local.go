@@ -32,6 +32,9 @@ import (
 var (
 	gitc = gitcmd.GitCmd{}
 	sub  zerolog.Logger
+
+	// retryDelay is the pause between failed attempts; tests shorten it.
+	retryDelay = 5 * time.Second
 )
 
 // tokenAuth returns the HTTP basic auth for a repo that authenticates via token.
@@ -140,15 +143,27 @@ func Locally(repo types.Repo, l types.Local, dry bool) bool {
 
 			err := cloneRepository(repo, auth, dry, l)
 			if err != nil {
-				if err.Error() == "repository not found" {
+				// Stays a warning on purpose (upstream #310, owner decision): nothing was
+				// backed up before, so nothing is lost, and it must not fail the run.
+				// Matched by go-git's typed error, never by text. Checked first so the
+				// errors below can't claim it. An empty remote on update is an error.
+				if errors.Is(err, transport.ErrEmptyRemoteRepository) {
 					sub.Warn().
+						Str("repo", repo.Name).
+						Msg(err.Error())
+
+					break
+				}
+
+				if errors.Is(err, transport.ErrRepositoryNotFound) {
+					sub.Error().
 						Str("repo", repo.Name).
 						Msg(err.Error())
 
 					return false
 				}
 				if x == tries {
-					sub.Warn().
+					sub.Error().
 						Str("repo", repo.Name).
 						Msg(err.Error())
 
@@ -156,19 +171,11 @@ func Locally(repo types.Repo, l types.Local, dry bool) bool {
 				}
 
 				if strings.Contains(err.Error(), "ERR access denied or repository not exported") {
-					sub.Warn().
-						Str("repo", repo.Name).
+					sub.Error().
+						Str("repo", repo.Name).Err(err).
 						Msgf("%s doesn't exist.", repo.Name)
 
 					return false
-				}
-
-				if strings.Contains(err.Error(), "remote repository is empty") {
-					sub.Warn().
-						Str("repo", repo.Name).
-						Msg(err.Error())
-
-					break
 				}
 
 				/*
@@ -184,40 +191,50 @@ func Locally(repo types.Repo, l types.Local, dry bool) bool {
 				sub.Warn().Err(err).
 					Msgf("retry %s from %s", types.Red(x), types.Red(tries))
 
-				time.Sleep(5 * time.Second)
+				time.Sleep(retryDelay)
 
 				continue
 			}
 		} else {
 			if !stat.IsDir() {
-				sub.Warn().
+				sub.Error().
 					Str("repo", repo.Name).
 					Msgf("%s is a file", types.Red(repo.Name))
-			} else {
-				sub.Info().
-					Msgf("opening %s locally", types.Green(repo.Name))
 
-				err := updateRepository(repo, auth, dry, l)
-				if err != nil {
-					switch {
-					case errors.Is(err, git.NoErrAlreadyUpToDate):
-						sub.Info().
-							Msg(err.Error())
-					case x == tries:
-						sub.Warn().
-							Str("repo", repo.Name).
-							Msg(err.Error())
+				return false
+			}
 
-						return false
-					default:
-						sub.Warn().
-							Str("repo", repo.Name).Err(err).
-							Msgf("retry %s from %s", types.Red(x), types.Red(tries))
+			sub.Info().
+				Msgf("opening %s locally", types.Green(repo.Name))
 
-						time.Sleep(5 * time.Second)
+			err := updateRepository(repo, auth, dry, l)
+			if err != nil {
+				switch {
+				case errors.Is(err, git.NoErrAlreadyUpToDate):
+					sub.Info().
+						Msg(err.Error())
+				case errors.Is(err, transport.ErrEmptyRemoteRepository):
+					// The directory exists, so the repo was backed up before: an empty
+					// remote now means it was wiped upstream. Never a warning, no retries.
+					sub.Error().
+						Str("repo", repo.Name).Err(err).
+						Msg("remote was backed up before but is empty now")
 
-						continue
-					}
+					return false
+				case x == tries:
+					sub.Error().
+						Str("repo", repo.Name).
+						Msg(err.Error())
+
+					return false
+				default:
+					sub.Warn().
+						Str("repo", repo.Name).Err(err).
+						Msgf("retry %s from %s", types.Red(x), types.Red(tries))
+
+					time.Sleep(retryDelay)
+
+					continue
 				}
 			}
 		}
@@ -279,7 +296,7 @@ func Locally(repo types.Repo, l types.Local, dry bool) bool {
 
 		if l.Keep > 0 {
 			if err := pruneOldBackups(filepath.Dir(filepath.Join(l.Path, repo.Name)), repo.Name, l); err != nil {
-				sub.Warn().
+				sub.Error().
 					Str("repo", repo.Name).Msg(err.Error())
 
 				return false
@@ -385,6 +402,18 @@ func updateRepository(repo types.Repo, auth transport.AuthMethod, dry bool, l ty
 				}
 			}
 
+			// `git fetch` exits 0 against a remote that was emptied, so ask for the refs.
+			// Only the empty-remote answer counts here; any other listing error is left
+			// to the fetch below to decide.
+			remoteURL := repo.URL
+			if repo.Origin.SSH {
+				remoteURL = repo.SSHURL
+			}
+
+			if listErr := listRemote(remoteURL, auth); errors.Is(listErr, transport.ErrEmptyRemoteRepository) {
+				return listErr
+			}
+
 			sub.Info().
 				Msgf("pulling %s", types.Green(repo.Name))
 
@@ -430,6 +459,20 @@ func updateRepository(repo types.Repo, auth transport.AuthMethod, dry bool, l ty
 	return err
 }
 
+// listRemote asks the remote for its refs without fetching anything.
+func listRemote(url string, auth transport.AuthMethod) error {
+	remoteConfig := config.RemoteConfig{
+		Name: "origin",
+		URLs: []string{url},
+	}
+
+	rem := git.NewRemote(nil, &remoteConfig)
+
+	_, err := rem.List(&git.ListOptions{Auth: auth})
+
+	return err
+}
+
 func cloneRepository(repo types.Repo, auth transport.AuthMethod, dry bool, l types.Local) error {
 	if dry {
 		return nil
@@ -456,14 +499,7 @@ func cloneRepository(repo types.Repo, auth transport.AuthMethod, dry bool, l typ
 		}
 	}
 
-	remoteConfig := config.RemoteConfig{
-		Name: "origin",
-		URLs: []string{url},
-	}
-
-	rem := git.NewRemote(nil, &remoteConfig)
-
-	_, err := rem.List(&git.ListOptions{Auth: auth})
+	err := listRemote(url, auth)
 	if err != nil {
 		return err
 	}
