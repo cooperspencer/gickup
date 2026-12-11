@@ -158,15 +158,7 @@ func (g GitCmd) Push(path, remote string, auth *Auth) error {
 	args := []string{"-C", path, "push", "--all", remote}
 	cmd := g.Command(context.Background(), auth, args...)
 
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) {
-			return fmt.Errorf("%s", strings.TrimSuffix(string(output), "\n"))
-		}
-	}
-
-	return err
+	return run(cmd, auth)
 }
 
 func (g GitCmd) Checkout(path, branch string) error {
@@ -177,15 +169,7 @@ func (g GitCmd) Checkout(path, branch string) error {
 	args := []string{"-C", path, "checkout", branch}
 	cmd := g.Command(context.Background(), nil, args...)
 
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) {
-			return fmt.Errorf("%s", strings.TrimSuffix(string(output), "\n"))
-		}
-	}
-
-	return err
+	return run(cmd, nil)
 }
 
 func (g GitCmd) SSHPush(path, remote, key string) error {
@@ -197,13 +181,5 @@ func (g GitCmd) SSHPush(path, remote, key string) error {
 	cmd := g.Command(context.Background(), nil, args...)
 	cmd.Env = append(os.Environ(), fmt.Sprintf("GIT_SSH_COMMAND=ssh -i %s", key))
 
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) {
-			return fmt.Errorf("%s", strings.TrimSuffix(string(output), "\n"))
-		}
-	}
-
-	return err
+	return run(cmd, nil)
 }

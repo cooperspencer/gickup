@@ -41,6 +41,9 @@ func TestWrappersReturnGitStderr(t *testing.T) {
 		"LFSFetch":   func() error { return g.LFSFetch(dir, nil) },
 		"MirrorPull": func() error { return g.MirrorPull(dir, nil) },
 		"NewRemote":  func() error { return g.NewRemote("origin", "https://example.com/r.git", dir) },
+		"Push":       func() error { return g.Push(dir, "origin", nil) },
+		"Checkout":   func() error { return g.Checkout(dir, "main") },
+		"SSHPush":    func() error { return g.SSHPush(dir, "origin", "/tmp/id_rsa") },
 	}
 
 	for name, call := range calls {
