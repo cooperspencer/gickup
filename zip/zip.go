@@ -41,6 +41,25 @@ func Zip(repository string, tozip []string) error {
 			_, err := w.Create(abspath + "/")
 			return err
 		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			// Store the link itself, like git archive, instead of reading its target.
+			target, err := os.Readlink(path)
+			if err != nil {
+				return err
+			}
+			header, err := zip.FileInfoHeader(info)
+			if err != nil {
+				return err
+			}
+			header.Name = abspath
+			header.Method = zip.Deflate
+			f, err := w.CreateHeader(header)
+			if err != nil {
+				return err
+			}
+			_, err = io.WriteString(f, target)
+			return err
+		}
 
 		file, err := os.Open(path)
 		if err != nil {
