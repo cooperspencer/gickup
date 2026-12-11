@@ -86,6 +86,90 @@ func TestZipCreatesArchiveAndRemovesSources(t *testing.T) {
 	}
 }
 
+func TestZipStoresSymlinksWithoutFollowing(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	secretPath := filepath.Join(root, "secret.txt")
+	if err := os.WriteFile(secretPath, []byte("outside secret"), 0o644); err != nil {
+		t.Fatalf("write secret: %v", err)
+	}
+
+	repoDir := filepath.Join(root, "repo")
+	if err := os.MkdirAll(filepath.Join(repoDir, "docs"), 0o755); err != nil {
+		t.Fatalf("mkdir repo: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, "README.md"), []byte("repo data"), 0o644); err != nil {
+		t.Fatalf("write repo file: %v", err)
+	}
+	if err := os.Symlink(secretPath, filepath.Join(repoDir, "escape")); err != nil {
+		t.Skipf("symlinks are not supported here: %v", err)
+	}
+	if err := os.Symlink("../README.md", filepath.Join(repoDir, "docs", "readme")); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+	if err := os.Symlink("docs", filepath.Join(repoDir, "docs-link")); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+
+	if err := Zip(repoDir, []string{repoDir}); err != nil {
+		t.Fatalf("Zip() error = %v", err)
+	}
+
+	reader, err := archivezip.OpenReader(repoDir + ".zip")
+	if err != nil {
+		t.Fatalf("open zip: %v", err)
+	}
+	defer reader.Close()
+
+	entries := map[string]*archivezip.File{}
+	for _, file := range reader.File {
+		entries[file.Name] = file
+	}
+	read := func(name string) string {
+		t.Helper()
+		file, ok := entries[name]
+		if !ok {
+			t.Fatalf("missing entry %q", name)
+		}
+		opened, err := file.Open()
+		if err != nil {
+			t.Fatalf("open entry %s: %v", name, err)
+		}
+		defer opened.Close()
+		data, err := io.ReadAll(opened)
+		if err != nil {
+			t.Fatalf("read entry %s: %v", name, err)
+		}
+		return string(data)
+	}
+
+	links := map[string]string{
+		"repo/escape":      secretPath,
+		"repo/docs/readme": "../README.md",
+		"repo/docs-link":   "docs",
+	}
+	for name, target := range links {
+		if got := read(name); got != target {
+			t.Errorf("entry %q = %q, want link target %q", name, got, target)
+		}
+		if mode := entries[name].Mode(); mode&os.ModeSymlink == 0 {
+			t.Errorf("entry %q mode = %v, want a symlink", name, mode)
+		}
+	}
+	if got := read("repo/README.md"); got != "repo data" {
+		t.Errorf("README.md = %q, want %q", got, "repo data")
+	}
+	for _, name := range []string{"repo/", "repo/docs/"} {
+		if file, ok := entries[name]; !ok || !file.FileInfo().IsDir() {
+			t.Errorf("missing directory entry %q", name)
+		}
+	}
+	if _, ok := entries["repo/docs-link/readme"]; ok {
+		t.Errorf("symlinked directory was walked into")
+	}
+}
+
 func TestZipRestoresBareRepositoryWithPackedRefs(t *testing.T) {
 	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
