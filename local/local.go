@@ -284,17 +284,20 @@ func Locally(repo types.Repo, l types.Local, dry bool) bool {
 				sub.Warn().Str("repo", repo.Name).Msgf("will overwrite %s.zip", filepath.Join(l.Path, repo.Name))
 			}
 
-			err := zip.Zip(filepath.Join(l.Path, repo.Name), tozip)
-			if err != nil {
-				sub.Error().
-					Str("repo", repo.Name).
-					Msg(err.Error())
+			// zip.Zip writes the archive and then deletes the zipped directories.
+			if !dry {
+				err := zip.Zip(filepath.Join(l.Path, repo.Name), tozip)
+				if err != nil {
+					sub.Error().
+						Str("repo", repo.Name).
+						Msg(err.Error())
 
-				return false
+					return false
+				}
 			}
 		}
 
-		if l.Keep > 0 {
+		if l.Keep > 0 && !dry {
 			if err := pruneOldBackups(filepath.Dir(filepath.Join(l.Path, repo.Name)), repo.Name, l); err != nil {
 				sub.Error().
 					Str("repo", repo.Name).Msg(err.Error())
