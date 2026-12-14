@@ -7,15 +7,18 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/cooperspencer/gickup/types"
+	"github.com/google/go-github/v74/github"
 )
 
 func TestNewGithubClientUnauthenticated(t *testing.T) {
@@ -221,6 +224,33 @@ func TestGetOrCreateReturnsResolvedToken(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestGetIssuesRetriesTransportError(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		attempts := 0
+		client := github.NewClient(&http.Client{Transport: roundTripperFunc(func(*http.Request) (*http.Response, error) {
+			attempts++
+			if attempts == 1 {
+				return nil, io.ErrUnexpectedEOF
+			}
+			w := httptest.NewRecorder()
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.WriteString(`[{"number":42}]`)
+			return w.Result(), nil
+		})})
+		repo := &github.Repository{Name: github.String("repo"), Owner: &github.User{Login: github.String("owner")}}
+
+		issues := GetIssues(repo, client, types.GenRepo{Issues: true})
+		if attempts != 2 {
+			t.Errorf("got %d requests, want 2", attempts)
+		}
+		if _, ok := issues["42"]; len(issues) != 1 || !ok {
+			t.Errorf("GetIssues() = %v, want issue 42 only", issues)
+		}
+	})
 }
 
 type roundTripperFunc func(*http.Request) (*http.Response, error)

@@ -557,7 +557,7 @@ func GetIssues(repo *github.Repository, client *github.Client, conf types.GenRep
 		for {
 			i, response, err := client.Issues.ListByRepo(context.Background(), *repo.Owner.Login, *repo.Name, listOptions)
 			if err != nil {
-				if response.StatusCode == http.StatusForbidden {
+				if response != nil && response.StatusCode == http.StatusForbidden {
 					sub.Error().Err(err).Str("repo", *repo.Name).Msg("can't fetch issues")
 					return issues
 				}
