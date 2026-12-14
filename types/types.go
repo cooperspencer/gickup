@@ -2,6 +2,7 @@ package types
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"path"
 	"regexp"
@@ -29,6 +30,7 @@ type Destination struct {
 	Gogs      []GenRepo    `yaml:"gogs"`
 	OneDev    []GenRepo    `yaml:"onedev"`
 	Sourcehut []GenRepo    `yaml:"sourcehut"`
+	FRG       []GenRepo    `yaml:"frg"`
 	S3        []S3Repo     `yaml:"s3"`
 	AzureBlob []AzureBlob  `yaml:"azureblob"`
 	WebDAV    []WebDAVRepo `yaml:"webdav"`
@@ -44,6 +46,7 @@ func (dest Destination) Count() int {
 		len(dest.Gitlab) +
 		len(dest.OneDev) +
 		len(dest.Sourcehut) +
+		len(dest.FRG) +
 		len(dest.S3) +
 		len(dest.AzureBlob) +
 		len(dest.WebDAV) +
@@ -247,6 +250,7 @@ type Source struct {
 	OneDev    []GenRepo `yaml:"onedev"`
 	Sourcehut []GenRepo `yaml:"sourcehut"`
 	Opengist  []GenRepo `yaml:"opengist"`
+	FRG       []GenRepo `yaml:"frg"`
 	Any       []GenRepo `yaml:"any"`
 }
 
@@ -260,6 +264,7 @@ func (source Source) Count() int {
 		len(source.OneDev) +
 		len(source.Sourcehut) +
 		len(source.Opengist) +
+		len(source.FRG) +
 		len(source.Any)
 }
 
@@ -478,28 +483,36 @@ func GetHost(rawURL string) string {
 }
 
 // GetValues TODO.
-func (s *Site) GetValues(url string) error {
-	if strings.HasPrefix(url, "ssh://") {
-		url = strings.Split(url, "ssh://")[1]
-		userurl := strings.Split(url, "@")
-		s.User = userurl[0]
-
-		urlport := strings.Split(userurl[1], ":")
-		s.URL = urlport[0]
-
-		portstring := strings.Split(urlport[1], "/")[0]
-
-		port, err := strconv.Atoi(portstring)
+func (s *Site) GetValues(rawURL string) error {
+	if strings.HasPrefix(rawURL, "ssh://") {
+		parsed, err := url.Parse(rawURL)
 		if err != nil {
 			return err
 		}
 
-		s.Port = port
+		if parsed.User != nil && parsed.User.Username() != "" {
+			s.User = parsed.User.Username()
+		} else {
+			s.User = "git"
+		}
+
+		s.URL = parsed.Hostname()
+
+		if portString := parsed.Port(); portString != "" {
+			port, err := strconv.Atoi(portString)
+			if err != nil {
+				return err
+			}
+
+			s.Port = port
+		} else {
+			s.Port = 22
+		}
 
 		return nil
 	}
 
-	userurl := strings.Split(url, "@")
+	userurl := strings.Split(rawURL, "@")
 	s.User = userurl[0]
 
 	urlport := strings.Split(userurl[1], ":")

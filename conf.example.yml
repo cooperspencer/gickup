@@ -225,6 +225,31 @@ source:
         - bar
       include: # this only includes the gists with these slugs/ids
         - foobar
+  frg:
+    - url: http(s)://url-to-frg # required, base url of your frg instance, e.g. https://git.example.com
+      token: some-token # frg personal access token (fgp_...); used for the API and to clone private repositories
+      # token_file: token.txt # alternatively, specify token in a file
+      # user: some-user # optional: back up this user's or organization's repositories.
+      # leave user out and set a token to back up the token owner's repositories and organizations.
+      # leave out both user and token to back up all visible public repositories.
+      ssh: false # clone over SSH instead of HTTP(S)
+      sshkey: /path/to/key # if empty, it uses your home directory's .ssh/id_rsa
+      exclude: # this excludes the repos "foo" and "bar"
+        - foo
+        - bar
+      include: # this includes the repo "foobar"
+        - foobar
+      excludeorgs: # this excludes repos from the organizations "foo" and "bar"
+        - foo
+        - bar
+      includeorgs: # this includes repos from the organizations "foo1" and "bar1"
+        - foo1
+        - bar1
+      wiki: true # includes wikis too
+      issues: true # back up issues (with comments), works only locally
+      filter:
+        lastactivity: 1y # only clone repos which had activity during the last year
+        excludeforks: true # exclude forked repositories
   any:
     - url: url-to-any-repo # can be https, http or ssh
       user: your-preferred-user # the user to want to associate with this repo, default: git
@@ -300,6 +325,21 @@ destination:
       visibility:
         repositories: private # public, unlisted, private, default: public
       force: false # force push to destination
+  frg:
+    - token: some-token # frg personal access token (fgp_...) with admin scope (and code:write when mirror.enabled is true)
+      # token_file: token.txt # alternatively, specify token in a file
+      url: http(s)://url-to-frg # required, base url of your frg instance, e.g. https://git.example.com
+      user: some-name # optional: target user or organization; defaults to the token owner (or source owner when createorg is true)
+      createorg: true # creates an organization if it doesn't exist already; if no user is set it creates one named after the original owner
+      lfs: false # enable Git LFS on created/existing repositories and push LFS objects when mirror.enabled is true
+      ssh: false # push over SSH instead of HTTP(S) when mirror.enabled is true
+      sshkey: /path/to/key # if empty, it uses your home directory's .ssh/id_rsa
+      force: false # force push to destination when mirror.enabled is true
+      mirror:
+        enabled: false # if false (default), frg creates a native pull mirror; if true, gickup clones and pushes directly
+        mirrorinterval: 8h # pull mirror sync interval (10m to 30d, e.g. 30m, 8h, 1d)
+      visibility:
+        repositories: private # private, public, default: source repository visibility
   local:
     # Export this path from Docker with a volume to make it accessible and more permanent.
     - path: /some/path/gickup

@@ -49,11 +49,12 @@ func TestDestinationCount(t *testing.T) {
 		Gogs:      []GenRepo{{}},
 		OneDev:    []GenRepo{{}},
 		Sourcehut: []GenRepo{{}},
+		FRG:       []GenRepo{{}},
 		S3:        []S3Repo{{}},
 		AzureBlob: []AzureBlob{{}},
 	}
 
-	if got, want := dest.Count(), 10; got != want {
+	if got, want := dest.Count(), 11; got != want {
 		t.Fatalf("count = %d, want %d", got, want)
 	}
 }
@@ -69,10 +70,11 @@ func TestSourceCount(t *testing.T) {
 		BitBucket: []GenRepo{{}},
 		OneDev:    []GenRepo{{}},
 		Sourcehut: []GenRepo{{}},
+		FRG:       []GenRepo{{}},
 		Any:       []GenRepo{{}},
 	}
 
-	if got, want := source.Count(), 9; got != want {
+	if got, want := source.Count(), 10; got != want {
 		t.Fatalf("count = %d, want %d", got, want)
 	}
 }
@@ -241,14 +243,54 @@ func TestGetHost(t *testing.T) {
 func TestSiteGetValuesSSHURL(t *testing.T) {
 	t.Parallel()
 
-	var site Site
-
-	if err := site.GetValues("ssh://git@example.com:2222/org/repo.git"); err != nil {
-		t.Fatalf("GetValues() error = %v", err)
+	tests := []struct {
+		name     string
+		input    string
+		wantUser string
+		wantURL  string
+		wantPort int
+	}{
+		{
+			name:     "with user and port",
+			input:    "ssh://git@example.com:2222/org/repo.git",
+			wantUser: "git",
+			wantURL:  "example.com",
+			wantPort: 2222,
+		},
+		{
+			name:     "without user with custom port (frg style)",
+			input:    "ssh://example.com:23231/org/repo.git",
+			wantUser: "git",
+			wantURL:  "example.com",
+			wantPort: 23231,
+		},
+		{
+			name:     "without user or port",
+			input:    "ssh://example.com/org/repo.git",
+			wantUser: "git",
+			wantURL:  "example.com",
+			wantPort: 22,
+		},
+		{
+			name:     "ipv6 with port",
+			input:    "ssh://[::1]:23231/org/repo.git",
+			wantUser: "git",
+			wantURL:  "::1",
+			wantPort: 23231,
+		},
 	}
 
-	if site.User != "git" || site.URL != "example.com" || site.Port != 2222 {
-		t.Fatalf("unexpected site values: %+v", site)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var site Site
+			if err := site.GetValues(tc.input); err != nil {
+				t.Fatalf("GetValues(%q) error = %v", tc.input, err)
+			}
+			if site.User != tc.wantUser || site.URL != tc.wantURL || site.Port != tc.wantPort {
+				t.Fatalf("GetValues(%q) = %+v, want user=%q url=%q port=%d", tc.input, site, tc.wantUser, tc.wantURL, tc.wantPort)
+			}
+		})
 	}
 }
 
