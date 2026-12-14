@@ -383,3 +383,78 @@ func TestLocallyRemoteEmptiedAfterCloneIsError(t *testing.T) {
 		})
 	}
 }
+
+// A dry run must leave the destination exactly as it found it.
+//
+//nolint:paralleltest // Mutates globals.
+func TestLocallyDryRunWritesNoZip(t *testing.T) {
+	l := testLocal(t, false)
+	l.Zip = true
+
+	// The parent is there from an earlier run, so the archive can be created.
+	if err := os.MkdirAll(filepath.Dir(filepath.Join(l.Path, testRepoName)), 0o777); err != nil {
+		t.Fatal(err)
+	}
+
+	buf := captureLogs(t)
+
+	if !Locally(testRepo("https://example.com/owner/repo.git"), l, true) {
+		t.Errorf("Locally() = false, want true, logs:\n%s", buf)
+	}
+
+	if lines := logLines(buf, "error"); len(lines) > 0 {
+		t.Errorf("unexpected error logs: %v", lines)
+	}
+
+	if _, err := os.Stat(filepath.Join(l.Path, testRepoName+".zip")); !os.IsNotExist(err) {
+		t.Errorf("dry run created %s.zip", testRepoName)
+	}
+}
+
+//nolint:paralleltest // Mutates globals.
+func TestLocallyDryRunKeepsZippedDirectory(t *testing.T) {
+	git := requireGit(t)
+	url, _ := newRemote(t, git, true)
+	l := testLocal(t, false)
+	existingMirror(t, git, url, l)
+
+	l.Zip = true
+	buf := captureLogs(t)
+
+	if !Locally(testRepo(url), l, true) {
+		t.Errorf("Locally() = false, want true, logs:\n%s", buf)
+	}
+
+	if _, err := os.Stat(filepath.Join(l.Path, testRepoName, "HEAD")); err != nil {
+		t.Errorf("dry run removed the existing backup: %v", err)
+	}
+
+	if _, err := os.Stat(filepath.Join(l.Path, testRepoName+".zip")); !os.IsNotExist(err) {
+		t.Errorf("dry run created %s.zip", testRepoName)
+	}
+}
+
+//nolint:paralleltest // Mutates globals.
+func TestLocallyDryRunPrunesNothing(t *testing.T) {
+	l := testLocal(t, false)
+	l.Keep = 1
+
+	old := []string{"1785061240", "1785115104"}
+	for _, d := range old {
+		if err := os.MkdirAll(filepath.Join(l.Path, testRepoName, d), 0o777); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	buf := captureLogs(t)
+
+	if !Locally(testRepo("https://example.com/owner/repo.git"), l, true) {
+		t.Errorf("Locally() = false, want true, logs:\n%s", buf)
+	}
+
+	for _, d := range old {
+		if _, err := os.Stat(filepath.Join(l.Path, testRepoName, d)); err != nil {
+			t.Errorf("dry run removed backup %s: %v", d, err)
+		}
+	}
+}
