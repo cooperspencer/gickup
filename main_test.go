@@ -378,9 +378,9 @@ func TestReadConfigFileWithErrHandlesEmptyAndInvalidFiles(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // Calls runBackup and backup which touch process-level state.
 func TestRunBackupDoesNotMutatePushConfigEnvVarNames(t *testing.T) {
-	t.Setenv("TEST_GICKUP_NTFY_TOKEN", "resolved-secret-token")
+	const envKey = "TEST_GICKUP_NTFY_ENV"
+	t.Setenv(envKey, "resolved-secret-value")
 
 	var gotAuth string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -394,7 +394,7 @@ func TestRunBackupDoesNotMutatePushConfigEnvVarNames(t *testing.T) {
 			PushConfigs: types.PushConfigs{
 				Ntfy: []*types.PushConfig{{
 					Url:   srv.URL,
-					Token: "TEST_GICKUP_NTFY_TOKEN",
+					Token: envKey,
 				}},
 			},
 		},
@@ -402,10 +402,10 @@ func TestRunBackupDoesNotMutatePushConfigEnvVarNames(t *testing.T) {
 
 	runBackup(conf, 0)
 
-	if gotAuth != "Bearer resolved-secret-token" {
-		t.Fatalf("ntfy Authorization = %q, want Bearer resolved-secret-token", gotAuth)
+	if gotAuth != "Bearer resolved-secret-value" {
+		t.Fatalf("ntfy Authorization = %q, want Bearer resolved-secret-value", gotAuth)
 	}
-	if conf.Metrics.PushConfigs.Ntfy[0].Token != "TEST_GICKUP_NTFY_TOKEN" {
+	if conf.Metrics.PushConfigs.Ntfy[0].Token != envKey {
 		t.Fatalf("PushConfig.Token was mutated to %q, want original env var name", conf.Metrics.PushConfigs.Ntfy[0].Token)
 	}
 }
@@ -478,5 +478,41 @@ func TestBackupDoesNotMutateRepoNameAcrossMultipleWebDAVDestinations(t *testing.
 	}
 	if !foundDest1 || !foundDest2 {
 		t.Fatalf("expected uploads to both dest1 and dest2 with clean structured paths, got %v", uploadedPaths)
+	}
+}
+
+func TestInheritMetricsCopiesHeartbeatAndPushConfigs(t *testing.T) {
+	t.Parallel()
+
+	primary := &types.Conf{
+		Metrics: types.Metrics{
+			Heartbeat: types.HeartbeatConfig{
+				URLs:        []string{"https://hc.example/ok"},
+				FailureURLs: []string{"https://hc.example/fail"},
+			},
+			PushConfigs: types.PushConfigs{
+				Ntfy: []*types.PushConfig{{Url: "https://ntfy.example/topic", Token: "tok"}},
+			},
+		},
+	}
+	secondary := &types.Conf{}
+	inheritMetrics(secondary, primary)
+
+	if len(secondary.Metrics.Heartbeat.URLs) != 1 || len(secondary.Metrics.Heartbeat.FailureURLs) != 1 {
+		t.Fatalf("expected heartbeat inheritance, got %+v", secondary.Metrics.Heartbeat)
+	}
+	if len(secondary.Metrics.PushConfigs.Ntfy) != 1 {
+		t.Fatalf("expected push config inheritance, got %+v", secondary.Metrics.PushConfigs)
+	}
+}
+
+func TestIsWikiRepo(t *testing.T) {
+	t.Parallel()
+
+	if !isWikiRepo("demo.wiki") || !isWikiRepo("demo-docs") {
+		t.Fatal("expected .wiki and -docs to be recognized as wiki repos")
+	}
+	if isWikiRepo("demo") {
+		t.Fatal("did not expect plain repo name to be treated as wiki")
 	}
 }

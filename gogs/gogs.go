@@ -7,10 +7,7 @@ import (
 	"github.com/cooperspencer/gickup/logger"
 	"github.com/cooperspencer/gickup/types"
 	"github.com/gogs/go-gogs-client"
-	"github.com/rs/zerolog"
 )
-
-var sub zerolog.Logger
 
 func getRepoVisibility(visibility string, private bool) bool {
 	switch visibility {
@@ -26,7 +23,7 @@ func getRepoVisibility(visibility string, private bool) bool {
 // Backup TODO.
 func Backup(r types.Repo, d types.GenRepo, dry bool) bool {
 	repovisibility := getRepoVisibility(d.Visibility.Repositories, r.Private)
-	sub = logger.CreateSubLogger("stage", "gogs", "url", d.URL)
+	sub := logger.CreateSubLogger("stage", "gogs", "url", d.URL)
 	sub.Info().
 		Msgf("mirroring %s to %s", types.Blue(r.Name), d.URL)
 
@@ -142,7 +139,7 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 	ran := false
 	repos := []types.Repo{}
 	for _, repo := range conf.Source.Gogs {
-		sub = logger.CreateSubLogger("stage", "gogs", "url", repo.URL)
+		sub := logger.CreateSubLogger("stage", "gogs", "url", repo.URL)
 		err := repo.Filter.ParseDuration()
 		if err != nil {
 			sub.Warn().
@@ -398,6 +395,7 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 
 // GetIssues get issues
 func GetIssues(repo *gogs.Repository, client *gogs.Client, conf types.GenRepo) map[string]interface{} {
+	sub := logger.CreateSubLogger("stage", "gogs", "url", conf.URL)
 	issues := map[string]interface{}{}
 	if conf.Issues {
 		listOptions := gogs.ListIssueOption{State: "all"}
@@ -430,7 +428,6 @@ func GetIssues(repo *gogs.Repository, client *gogs.Client, conf types.GenRepo) m
 // GetOrCreate Get or create a repository
 func GetOrCreate(destination types.GenRepo, repo types.Repo) (string, error) {
 	repovisibility := getRepoVisibility(destination.Visibility.Repositories, repo.Private)
-	sub = logger.CreateSubLogger("stage", "gogs", "url", destination.URL)
 
 	gogsclient := gogs.NewClient(destination.URL, destination.GetToken())
 

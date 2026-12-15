@@ -21,9 +21,7 @@ import (
 	gowebdav "github.com/studio-b12/gowebdav"
 )
 
-var sub zerolog.Logger
-
-func newClient(repo types.WebDAVRepo) *gowebdav.Client {
+func newClient(repo types.WebDAVRepo, sub zerolog.Logger) *gowebdav.Client {
 	t, ok := http.DefaultTransport.(*http.Transport)
 	if !ok {
 		t = &http.Transport{}
@@ -31,14 +29,14 @@ func newClient(repo types.WebDAVRepo) *gowebdav.Client {
 	t = t.Clone()
 	t.ResponseHeaderTimeout = 60 * time.Second
 	c := gowebdav.NewClient(repo.Url, repo.Username, repo.Password)
-	c.SetTransport(&retryRoundTripper{base: t})
+	c.SetTransport(&retryRoundTripper{base: t, sub: sub})
 	return c
 }
 
 // UploadDirToWebDAV uploads the contents of a directory to a WebDAV server
 func UploadDirToWebDAV(directory string, repo types.WebDAVRepo) error {
-	sub = logger.CreateSubLogger("stage", "webdav", "url", repo.Url)
-	c := newClient(repo)
+	sub := logger.CreateSubLogger("stage", "webdav", "url", repo.Url)
+	c := newClient(repo, sub)
 
 	return filepath.Walk(directory, func(p string, info os.FileInfo, err error) error {
 		if err != nil {
@@ -65,8 +63,8 @@ func UploadDirToWebDAV(directory string, repo types.WebDAVRepo) error {
 
 // DeleteObjectsNotInRepo deletes files from the WebDAV server that are not present in the repository
 func DeleteObjectsNotInRepo(directory, repoName string, repo types.WebDAVRepo) error {
-	sub = logger.CreateSubLogger("stage", "webdav", "url", repo.Url)
-	c := newClient(repo)
+	sub := logger.CreateSubLogger("stage", "webdav", "url", repo.Url)
+	c := newClient(repo, sub)
 	root := path.Join(repo.Path, repoName)
 
 	keys, err := walkRemote(c, root)
@@ -130,6 +128,7 @@ func walkRemote(c *gowebdav.Client, dir string) ([]string, error) {
 // rewinding seekable bodies via GetBody so PUTs replay the full payload.
 type retryRoundTripper struct {
 	base http.RoundTripper
+	sub  zerolog.Logger
 }
 
 func (r *retryRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -161,7 +160,7 @@ func (r *retryRoundTripper) RoundTrip(req *http.Request) (*http.Response, error)
 		case resp != nil:
 			reason = resp.Status
 		}
-		sub.Warn().Msgf("%s %s: attempt %d failed (%s); retrying in %v",
+		r.sub.Warn().Msgf("%s %s: attempt %d failed (%s); retrying in %v",
 			req.Method, req.URL.Redacted(), attempt, reason, wait)
 
 		// Back off with jitter, bailing out immediately if the request was cancelled.

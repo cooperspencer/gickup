@@ -14,10 +14,7 @@ import (
 	gitlab "gitlab.com/gitlab-org/api/client-go"
 )
 
-var (
-	sub             zerolog.Logger
-	issueRetryDelay = 5 * time.Second
-)
+var issueRetryDelay = 5 * time.Second
 
 func getRepoVisibility(visibility string, private bool) gitlab.VisibilityValue {
 	switch strings.ToLower(strings.TrimSpace(visibility)) {
@@ -44,7 +41,7 @@ func Backup(r types.Repo, d types.GenRepo, dry bool) bool {
 	} else {
 		gitlabclient, err = gitlab.NewClient(token, gitlab.WithBaseURL(d.URL))
 	}
-	sub = logger.CreateSubLogger("stage", "gitlab", "url", d.URL)
+	sub := logger.CreateSubLogger("stage", "gitlab", "url", d.URL)
 
 	if err != nil {
 		sub.Error().
@@ -116,7 +113,7 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 			repo.URL = "https://gitlab.com"
 		}
 		err := repo.Filter.ParseDuration()
-		sub = logger.CreateSubLogger("stage", "gitlab", "url", repo.URL)
+		sub := logger.CreateSubLogger("stage", "gitlab", "url", repo.URL)
 		if err != nil {
 			sub.Warn().
 				Msg(err.Error())
@@ -326,7 +323,7 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 					}
 
 					if r.WikiEnabled && repo.Wiki {
-						if activeWiki(r, client, repo) {
+						if activeWiki(r, client, repo, sub) {
 							httpURLToRepo := types.DotGitRx.ReplaceAllString(r.HTTPURLToRepo, ".wiki.git")
 							sshURLToRepo := types.DotGitRx.ReplaceAllString(r.SSHURLToRepo, ".wiki.git")
 							repos = append(repos, types.Repo{
@@ -365,7 +362,7 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 					}
 
 					if r.WikiEnabled && repo.Wiki {
-						if activeWiki(r, client, repo) {
+						if activeWiki(r, client, repo, sub) {
 							httpURLToRepo := types.DotGitRx.ReplaceAllString(r.HTTPURLToRepo, ".wiki.git")
 							sshURLToRepo := types.DotGitRx.ReplaceAllString(r.SSHURLToRepo, ".wiki.git")
 							repos = append(repos, types.Repo{
@@ -500,7 +497,7 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 							}
 
 							if r.WikiEnabled && repo.Wiki {
-								if activeWiki(r, client, repo) {
+								if activeWiki(r, client, repo, sub) {
 									httpURLToRepo := types.DotGitRx.ReplaceAllString(r.HTTPURLToRepo, ".wiki.git")
 									sshURLToRepo := types.DotGitRx.ReplaceAllString(r.SSHURLToRepo, ".wiki.git")
 									repos = append(repos, types.Repo{
@@ -537,7 +534,7 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 								}
 
 								if r.WikiEnabled && repo.Wiki {
-									if activeWiki(r, client, repo) {
+									if activeWiki(r, client, repo, sub) {
 										httpURLToRepo := types.DotGitRx.ReplaceAllString(r.HTTPURLToRepo, ".wiki.git")
 										sshURLToRepo := types.DotGitRx.ReplaceAllString(r.SSHURLToRepo, ".wiki.git")
 										repos = append(repos, types.Repo{
@@ -565,7 +562,7 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 	return repos, ran
 }
 
-func activeWiki(r *gitlab.Project, client *gitlab.Client, _ types.GenRepo) bool {
+func activeWiki(r *gitlab.Project, client *gitlab.Client, _ types.GenRepo, sub zerolog.Logger) bool {
 	wikilistoptions := &gitlab.ListWikisOptions{
 		WithContent: gitlab.Ptr(true),
 	}
@@ -581,6 +578,7 @@ func activeWiki(r *gitlab.Project, client *gitlab.Client, _ types.GenRepo) bool 
 
 // GetIssues get issues
 func GetIssues(repo *gitlab.Project, client *gitlab.Client, conf types.GenRepo) map[string]interface{} {
+	sub := logger.CreateSubLogger("stage", "gitlab", "url", conf.URL)
 	issues := map[string]interface{}{}
 	if conf.Issues {
 		listOptions := &gitlab.ListProjectIssuesOptions{ListOptions: gitlab.ListOptions{PerPage: 100}}
@@ -617,8 +615,6 @@ func GetIssues(repo *gitlab.Project, client *gitlab.Client, conf types.GenRepo) 
 // GetOrCreate Get or create a repository
 func GetOrCreate(destination types.GenRepo, repo types.Repo) (string, error) {
 	visibility := getRepoVisibility(destination.Visibility.Repositories, repo.Private)
-
-	sub = logger.CreateSubLogger("stage", "gitlab", "url", destination.URL)
 
 	token := destination.GetToken()
 	client, err := gitlab.NewClient(token, gitlab.WithBaseURL(destination.URL))

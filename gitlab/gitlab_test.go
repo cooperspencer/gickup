@@ -76,35 +76,40 @@ func TestGetCaseInsensitiveLanguageAndIncludeDeduplicationAndSSH(t *testing.T) {
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		var payload any
 		switch r.URL.Path {
 		case "/api/v4/user":
-			_ = json.NewEncoder(w).Encode(map[string]any{"id": 1, "username": "alice"})
+			payload = map[string]any{"id": 1, "username": "alice"}
 		case "/api/v4/users":
-			_ = json.NewEncoder(w).Encode([]map[string]any{{"id": 1, "username": "alice"}})
+			payload = []map[string]any{{"id": 1, "username": "alice"}}
 		case "/api/v4/projects":
 			if r.URL.Query().Get("page") == "1" {
-				_ = json.NewEncoder(w).Encode([]map[string]any{project})
+				payload = []map[string]any{project}
 			} else {
-				_ = json.NewEncoder(w).Encode([]map[string]any{})
+				payload = []map[string]any{}
 			}
 		case "/api/v4/groups":
 			if r.URL.Query().Get("page") == "1" {
-				_ = json.NewEncoder(w).Encode([]map[string]any{{"id": 10, "full_path": "mygroup"}})
+				payload = []map[string]any{{"id": 10, "full_path": "mygroup"}}
 			} else {
-				_ = json.NewEncoder(w).Encode([]map[string]any{})
+				payload = []map[string]any{}
 			}
 		case "/api/v4/groups/10/projects":
 			if r.URL.Query().Get("page") == "1" {
-				_ = json.NewEncoder(w).Encode([]map[string]any{project})
+				payload = []map[string]any{project}
 			} else {
-				_ = json.NewEncoder(w).Encode([]map[string]any{})
+				payload = []map[string]any{}
 			}
 		case "/api/v4/projects/1/languages":
-			_ = json.NewEncoder(w).Encode(map[string]float32{"Go": 100})
+			payload = map[string]float32{"Go": 100}
 		case "/api/v4/projects/alice%2Fdemo", "/api/v4/projects/alice/demo":
-			_ = json.NewEncoder(w).Encode(project)
+			payload = project
 		default:
 			http.NotFound(w, r)
+			return
+		}
+		if err := json.NewEncoder(w).Encode(payload); err != nil {
+			t.Errorf("encode response for %s: %v", r.URL.Path, err)
 		}
 	}))
 	defer server.Close()

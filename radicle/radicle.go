@@ -12,19 +12,28 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/cooperspencer/gickup/logger"
 	"github.com/cooperspencer/gickup/types"
-	"github.com/rs/zerolog"
 )
-
-var sub zerolog.Logger
 
 // payloadCache memoizes the storage scan so scanStorage inspects the storage
 // only once per RAD_HOME, instead of once per mirrored repository. It is
 // populated on the first scan and kept in sync as initRepo creates mirrors,
 // so this process never re-inspects storage it already knows.
-var payloadCache = map[string]map[string]payload{}
+var (
+	payloadCacheMu sync.Mutex
+	payloadCache   = map[string]map[string]payload{}
+)
+
+// ResetPayloadCache clears the memoized Radicle storage scan so subsequent runs
+// re-read storage (e.g. between cron executions).
+func ResetPayloadCache() {
+	payloadCacheMu.Lock()
+	payloadCache = map[string]map[string]payload{}
+	payloadCacheMu.Unlock()
+}
 
 // payload is the identity document `payload` section, as returned by `rad inspect --payload`.
 type payload struct {
@@ -45,7 +54,7 @@ type payload struct {
 // the RID of the mirror.
 func Mirror(repo types.Repo, dest types.Radicle, tempdir string) (string, error) {
 	home, _ := Home()
-	sub = logger.CreateSubLogger("stage", "radicle", "home", home)
+	sub := logger.CreateSubLogger("stage", "radicle", "home", home)
 
 	if err := probe(); err != nil {
 		return "", err
@@ -225,7 +234,7 @@ func scanStorage(repo types.Repo, nid string, env []string) (string, error) {
 	default:
 		return "", fmt.Errorf(
 			"found %d repositories in storage mirroring %s - remove the duplicates so only one remains",
-			len(matches), repo.URL)
+			len(matches), source)
 	}
 }
 
@@ -259,15 +268,26 @@ func payloadsFor(env []string) (map[string]payload, error) {
 		return nil, err
 	}
 
+	payloadCacheMu.Lock()
 	if cached, ok := payloadCache[home]; ok {
-		return cached, nil
+		snapshot := make(map[string]payload, len(cached))
+		for k, v := range cached {
+			snapshot[k] = v
+		}
+		payloadCacheMu.Unlock()
+		return snapshot, nil
 	}
+	payloadCacheMu.Unlock()
+
+	sub := logger.CreateSubLogger("stage", "radicle", "home", home)
 
 	entries, err := os.ReadDir(filepath.Join(home, "storage"))
 	if err != nil {
 		if os.IsNotExist(err) {
+			payloadCacheMu.Lock()
 			payloadCache[home] = map[string]payload{}
-			return payloadCache[home], nil
+			payloadCacheMu.Unlock()
+			return map[string]payload{}, nil
 		}
 
 		return nil, err
@@ -297,9 +317,15 @@ func payloadsFor(env []string) (map[string]payload, error) {
 		current[entry.Name()] = p
 	}
 
+	payloadCacheMu.Lock()
 	payloadCache[home] = current
+	snapshot := make(map[string]payload, len(current))
+	for k, v := range current {
+		snapshot[k] = v
+	}
+	payloadCacheMu.Unlock()
 
-	return current, nil
+	return snapshot, nil
 }
 
 // initRepo runs `rad init` on the temporary clone, creating the repository
@@ -357,6 +383,8 @@ func updatePayloadCache(repo types.Repo, rid string) {
 	if err != nil {
 		return
 	}
+	payloadCacheMu.Lock()
+	defer payloadCacheMu.Unlock()
 	if payloadCache[home] == nil {
 		payloadCache[home] = map[string]payload{}
 	}

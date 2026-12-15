@@ -91,9 +91,7 @@ func readConfigFileWithErr(configfile string) ([]*types.Conf, error) {
 
 		if !reflect.ValueOf(c).IsZero() {
 			if len(conf) > 0 {
-				if len(c.Metrics.PushConfigs.Gotify) == 0 && len(c.Metrics.PushConfigs.Ntfy) == 0 && len(c.Metrics.PushConfigs.Apprise) == 0 {
-					c.Metrics.PushConfigs = conf[0].Metrics.PushConfigs
-				}
+				inheritMetrics(&c, conf[0])
 			}
 			conf = append(conf, &c)
 			i++
@@ -101,6 +99,19 @@ func readConfigFileWithErr(configfile string) ([]*types.Conf, error) {
 	}
 
 	return conf, nil
+}
+
+func inheritMetrics(target, primary *types.Conf) {
+	if len(target.Metrics.PushConfigs.Gotify) == 0 && len(target.Metrics.PushConfigs.Ntfy) == 0 && len(target.Metrics.PushConfigs.Apprise) == 0 {
+		target.Metrics.PushConfigs = primary.Metrics.PushConfigs
+	}
+	if len(target.Metrics.Heartbeat.URLs) == 0 && len(target.Metrics.Heartbeat.FailureURLs) == 0 {
+		target.Metrics.Heartbeat = primary.Metrics.Heartbeat
+	}
+}
+
+func isWikiRepo(name string) bool {
+	return strings.HasSuffix(name, ".wiki") || strings.HasSuffix(name, "-docs")
 }
 
 func readConfigFile(configfile string) []*types.Conf {
@@ -192,20 +203,20 @@ func substituteHomeForTildeInPath(path string) string {
 }
 
 func backup(repos []types.Repo, conf *types.Conf) {
-	checkedpath := false
+	checkedPaths := map[string]bool{}
 	currentDateDir := time.Now().Format("2006-01-02") + "/"
+
+	if len(repos) > 0 && conf.Destination.Count() == 0 {
+		log.Warn().Str("stage", "backup").Msg("No destinations configured!")
+	}
 
 	for _, r := range repos {
 		log.Info().
 			Str("stage", "backup").
 			Msgf("starting backup for %s", r.URL)
 
-		if conf.Destination.Count() == 0 {
-			log.Warn().Str("stage", "backup").Msg("No destinations configured!")
-		}
-
 		for _, d := range conf.Destination.Local {
-			if !checkedpath {
+			if !checkedPaths[d.Path] {
 				_, err := filepath.Abs(d.Path)
 				if err != nil {
 					log.Fatal().
@@ -214,7 +225,7 @@ func backup(repos []types.Repo, conf *types.Conf) {
 						Msg(err.Error())
 				}
 
-				checkedpath = true
+				checkedPaths[d.Path] = true
 			}
 
 			repotime := time.Now()
@@ -549,7 +560,7 @@ func backup(repos []types.Repo, conf *types.Conf) {
 					Str("url", d.URL).
 					Msg("mirrorinterval is deprecated and will be removed in one of the next releases. please move it under the mirror parameter.")
 			}
-			if !strings.HasSuffix(r.Name, ".wiki") {
+			if !isWikiRepo(r.Name) {
 				repotime := time.Now()
 				status := 0
 				if d.Mirror.Enabled {
@@ -628,7 +639,7 @@ func backup(repos []types.Repo, conf *types.Conf) {
 		}
 
 		for _, d := range conf.Destination.Gogs {
-			if !strings.HasSuffix(r.Name, ".wiki") {
+			if !isWikiRepo(r.Name) {
 				repotime := time.Now()
 				status := 0
 				if d.Mirror.Enabled {
@@ -707,7 +718,7 @@ func backup(repos []types.Repo, conf *types.Conf) {
 		}
 
 		for _, d := range conf.Destination.Gitlab {
-			if !strings.HasSuffix(r.Name, ".wiki") {
+			if !isWikiRepo(r.Name) {
 				if d.URL == "" {
 					d.URL = "https://gitlab.com"
 				}
@@ -790,7 +801,7 @@ func backup(repos []types.Repo, conf *types.Conf) {
 		}
 
 		for _, d := range conf.Destination.Github {
-			if !strings.HasSuffix(r.Name, ".wiki") {
+			if !isWikiRepo(r.Name) {
 				repotime := time.Now()
 				status := 0
 				destURL := d.URL
@@ -869,7 +880,7 @@ func backup(repos []types.Repo, conf *types.Conf) {
 		}
 
 		for _, d := range conf.Destination.OneDev {
-			if !strings.HasSuffix(r.Name, ".wiki") {
+			if !isWikiRepo(r.Name) {
 				repotime := time.Now()
 				status := 0
 				if d.URL == "" {
@@ -945,7 +956,7 @@ func backup(repos []types.Repo, conf *types.Conf) {
 		}
 
 		for _, d := range conf.Destination.Sourcehut {
-			if !strings.HasSuffix(r.Name, "-docs") {
+			if !isWikiRepo(r.Name) {
 				repotime := time.Now()
 				status := 0
 				d.SSH = true
@@ -1028,7 +1039,7 @@ func backup(repos []types.Repo, conf *types.Conf) {
 					Str("url", d.URL).
 					Msg("mirrorinterval is deprecated and will be removed in one of the next releases. please move it under the mirror parameter.")
 			}
-			if !strings.HasSuffix(r.Name, ".wiki") {
+			if !isWikiRepo(r.Name) {
 				repotime := time.Now()
 				status := 0
 				if d.Mirror.Enabled {
@@ -1185,6 +1196,7 @@ func runBackup(conf *types.Conf, num int) {
 
 	prometheus.JobsStarted.Inc()
 
+	radicle.ResetPayloadCache()
 	httpclient.ApplyGickupUserAgent()
 
 	// Github
@@ -1340,6 +1352,10 @@ func playsForever(c *cron.Cron, conffiles []string, confs []*types.Conf) bool {
 			continue
 		}
 
+		for i := 1; i < len(checkconfigs); i++ {
+			inheritMetrics(checkconfigs[i], checkconfigs[0])
+		}
+
 		if checkconfigs[0].HasValidCronSpec() {
 			for num, config := range checkconfigs {
 				if !config.HasValidCronSpec() {
@@ -1354,6 +1370,7 @@ func playsForever(c *cron.Cron, conffiles []string, confs []*types.Conf) bool {
 			for _, entry := range c.Entries() {
 				c.Remove(entry.ID)
 			}
+			c.Stop()
 			return true
 		}
 
@@ -1432,6 +1449,10 @@ func main() {
 				Msg("no valid configuration found")
 		}
 
+		for i := 1; i < len(confs); i++ {
+			inheritMetrics(confs[i], confs[0])
+		}
+
 		logConf := confs[0].Log
 
 		if logConf.Timeformat == "" {
@@ -1489,8 +1510,8 @@ func main() {
 
 		if validcron {
 			if confs[0].HasAllPrometheusConf() {
-				prometheus.CountSourcesConfigured.Add(float64(sourcecount))
-				prometheus.CountDestinationsConfigured.Add(float64(destinationcount))
+				prometheus.CountSourcesConfigured.Set(float64(sourcecount))
+				prometheus.CountDestinationsConfigured.Set(float64(destinationcount))
 				if init {
 					go prometheus.Serve(confs[0].Metrics.Prometheus)
 					init = false

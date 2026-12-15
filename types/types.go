@@ -68,7 +68,7 @@ type Radicle struct {
 // Local TODO.
 type Local struct {
 	Bare       bool   `yaml:"bare"`
-	Mirror     bool   `yaml:"mirror" default:"false"`
+	Mirror     bool   `yaml:"mirror"`
 	Path       string `yaml:"path"`
 	Structured bool   `yaml:"structured"`
 	Zip        bool   `yaml:"zip"`
@@ -608,7 +608,7 @@ func StatRemoteWithToken(remoteURL, sshURL, token string, repo GenRepo) bool {
 type S3Repo struct {
 	Bucket           string  `yaml:"bucket"`
 	Endpoint         string  `yaml:"endpoint"`
-	UseStaticCreds   bool    `yaml:"use_static_creds" default:"true"`
+	UseStaticCreds   bool    `yaml:"use_static_creds"`
 	AccessKey        string  `yaml:"accesskey"`
 	SecretKey        string  `yaml:"secretkey"`
 	Token            string  `yaml:"token"`

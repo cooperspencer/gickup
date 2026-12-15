@@ -31,6 +31,9 @@
                             "token_file": {
                                 "$ref": "#/definitions/source/properties/token_file"
                             },
+                            "url": {
+                                "$ref": "#/definitions/source/properties/url"
+                            },
                             "user": {
                                 "$ref": "#/definitions/source/properties/user"
                             },
@@ -247,9 +250,6 @@
                             "wiki": {
                                 "$ref": "#/definitions/source/properties/wiki"
                             },
-                            "starred": {
-                                "$ref": "#/definitions/source/properties/starred"
-                            },
                             "issues": {
                                 "$ref": "#/definitions/source/properties/issues"
                             },
@@ -367,12 +367,6 @@
                             "include": {
                                 "$ref": "#/definitions/source/properties/include"
                             },
-                            "excludeorgs": {
-                                "$ref": "#/definitions/source/properties/excludeorgs"
-                            },
-                            "includeorgs": {
-                                "$ref": "#/definitions/source/properties/includeorgs"
-                            },
                             "wiki": {
                                 "$ref": "#/definitions/source/properties/wiki"
                             },
@@ -473,11 +467,11 @@
                                 "$ref": "#/definitions/source/properties/include"
                             }
                         },
+                        "required": [
+                            "url"
+                        ],
                         "additionalProperties": false
-                    },
-                    "required": [
-                        "url"
-                    ]
+                    }
                 },
                 "frg": {
                     "type": "array",
@@ -569,11 +563,11 @@
                                 "$ref": "#/definitions/source/properties/sshkey"
                             }
                         },
+                        "required": [
+                            "url"
+                        ],
                         "additionalProperties": false
-                    },
-                    "required": [
-                        "url"
-                    ]
+                    }
                 }
             }
         },
@@ -698,8 +692,17 @@
                             "token_file": {
                                 "$ref": "#/definitions/destination/properties/token_file"
                             },
+                            "url": {
+                                "$ref": "#/definitions/destination/properties/url"
+                            },
                             "organization": {
                                 "$ref": "#/definitions/destination/properties/organization"
+                            },
+                            "ssh": {
+                                "$ref": "#/definitions/destination/properties/ssh"
+                            },
+                            "sshkey": {
+                                "$ref": "#/definitions/destination/properties/sshkey"
                             },
                             "force": {
                                 "$ref": "#/definitions/destination/properties/force"
@@ -742,6 +745,12 @@
                             },
                             "user": {
                                 "$ref": "#/definitions/destination/properties/user"
+                            },
+                            "ssh": {
+                                "$ref": "#/definitions/destination/properties/ssh"
+                            },
+                            "sshkey": {
+                                "$ref": "#/definitions/destination/properties/sshkey"
                             },
                             "force": {
                                 "$ref": "#/definitions/destination/properties/force"
@@ -791,8 +800,17 @@
                             "lfs": {
                                 "$ref": "#/definitions/destination/properties/lfs"
                             },
+                            "ssh": {
+                                "$ref": "#/definitions/destination/properties/ssh"
+                            },
+                            "sshkey": {
+                                "$ref": "#/definitions/destination/properties/sshkey"
+                            },
                             "force": {
                                 "$ref": "#/definitions/destination/properties/force"
+                            },
+                            "mirrorinterval": {
+                                "$ref": "#/definitions/mirror/properties/mirrorinterval"
                             },
                             "mirror": {
                                 "$ref": "#/definitions/mirror"
@@ -823,6 +841,12 @@
                             },
                             "createorg": {
                                 "$ref": "#/definitions/destination/properties/createorg"
+                            },
+                            "ssh": {
+                                "$ref": "#/definitions/destination/properties/ssh"
+                            },
+                            "sshkey": {
+                                "$ref": "#/definitions/destination/properties/sshkey"
                             },
                             "force": {
                                 "$ref": "#/definitions/destination/properties/force"
@@ -866,6 +890,12 @@
                             "organization": {
                                 "$ref": "#/definitions/destination/properties/organization"
                             },
+                            "ssh": {
+                                "$ref": "#/definitions/destination/properties/ssh"
+                            },
+                            "sshkey": {
+                                "$ref": "#/definitions/destination/properties/sshkey"
+                            },
                             "force": {
                                 "$ref": "#/definitions/destination/properties/force"
                             }
@@ -900,7 +930,13 @@
                                 "type": "object",
                                 "properties": {
                                     "repositories": {
-                                        "$ref": "#/definitions/visibility/properties/repositories"
+                                        "type": "string",
+                                        "enum": [
+                                            "public",
+                                            "unlisted",
+                                            "private"
+                                        ],
+                                        "description": "The visibility of the repositories on sourcehut"
                                     }
                                 },
                                 "additionalProperties": false
@@ -1425,8 +1461,16 @@
                                 "type": "string"
                             },
                             "description": "A list of urls to check for heartbeat"
+                        },
+                        "failure_urls": {
+                            "type": "array",
+                            "items": {
+                                "type": "string"
+                            },
+                            "description": "A list of urls to ping if the backup run encountered any errors"
                         }
-                    }
+                    },
+                    "additionalProperties": false
                 },
                 "push": {
                     "type": "object",

@@ -13,8 +13,6 @@ import (
 	"github.com/rs/zerolog"
 )
 
-var sub zerolog.Logger
-
 func listAllProjects(client *onedev.Client, query string) ([]onedev.Project, error) {
 	all := []onedev.Project{}
 	opts := onedev.ProjectQueryOptions{
@@ -36,7 +34,7 @@ func listAllProjects(client *onedev.Client, query string) ([]onedev.Project, err
 	return all, nil
 }
 
-func isWithinLastActivity(client *onedev.Client, r onedev.Project, repo types.GenRepo) bool {
+func isWithinLastActivity(client *onedev.Client, r onedev.Project, repo types.GenRepo, sub zerolog.Logger) bool {
 	if repo.Filter.LastActivityDuration == 0 {
 		return true
 	}
@@ -77,7 +75,7 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 		if repo.URL == "" {
 			repo.URL = "https://code.onedev.io/"
 		}
-		sub = logger.CreateSubLogger("stage", "onedev", "url", repo.URL)
+		sub := logger.CreateSubLogger("stage", "onedev", "url", repo.URL)
 		err := repo.Filter.ParseDuration()
 		if err != nil {
 			sub.Warn().
@@ -120,57 +118,7 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 		sub.Info().
 			Msgf("grabbing repositories from %s", repo.User)
 
-		projectQuery := ""
-		if repo.User != "" {
-			projectQuery = fmt.Sprintf("owned by \"%s\"", repo.User)
-		}
-
-		userrepos, err := listAllProjects(client, projectQuery)
-		if err != nil {
-			sub.Error().
-				Msg(err.Error())
-		}
-
-		for _, r := range userrepos {
-			urls, _, err := client.GetCloneUrl(r.ID)
-			if err != nil {
-				sub.Error().
-					Msg("couldn't get clone urls")
-				continue
-			}
-			sub.Debug().Msg(urls.HTTP)
-			if repo.Filter.ExcludeForks {
-				if r.ForkedFromID != 0 {
-					continue
-				}
-			}
-			if exclude[r.Name] {
-				continue
-			}
-
-			if len(repo.Include) > 0 {
-				if !include[r.Name] {
-					continue
-				}
-			}
-
-			if !isWithinLastActivity(client, r, repo) {
-				continue
-			}
-
-			repos = append(repos, types.Repo{
-				Name:        r.Name,
-				URL:         urls.HTTP,
-				SSHURL:      urls.SSH,
-				Token:       token,
-				Origin:      repo,
-				Owner:       repo.User,
-				Hoster:      types.GetHost(repo.URL),
-				Description: r.Description,
-				Issues:      GetIssues(&r, client, repo, urls.HTTP),
-				NoTokenUser: true,
-			})
-		}
+		seen := map[int]bool{}
 
 		if repo.Username != "" && repo.Password != "" && len(repo.IncludeOrgs) == 0 && user.Name != "" {
 			memberships, _, err := client.GetUserMemberships(user.ID)
@@ -201,6 +149,11 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 				}
 
 				for _, r := range orgrepos {
+					if seen[r.ID] {
+						continue
+					}
+					seen[r.ID] = true
+
 					if repo.Filter.ExcludeForks {
 						if r.ForkedFromID != 0 {
 							continue
@@ -212,7 +165,7 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 					if len(repo.Include) > 0 && !include[r.Name] {
 						continue
 					}
-					if !isWithinLastActivity(client, r, repo) {
+					if !isWithinLastActivity(client, r, repo, sub) {
 						continue
 					}
 					urls, _, err := client.GetCloneUrl(r.ID)
@@ -237,6 +190,63 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 				}
 			}
 		}
+
+		projectQuery := ""
+		if repo.User != "" {
+			projectQuery = fmt.Sprintf("owned by \"%s\"", repo.User)
+		}
+
+		userrepos, err := listAllProjects(client, projectQuery)
+		if err != nil {
+			sub.Error().
+				Msg(err.Error())
+		}
+
+		for _, r := range userrepos {
+			if seen[r.ID] {
+				continue
+			}
+			seen[r.ID] = true
+
+			urls, _, err := client.GetCloneUrl(r.ID)
+			if err != nil {
+				sub.Error().
+					Msg("couldn't get clone urls")
+				continue
+			}
+			sub.Debug().Msg(urls.HTTP)
+			if repo.Filter.ExcludeForks {
+				if r.ForkedFromID != 0 {
+					continue
+				}
+			}
+			if exclude[r.Name] {
+				continue
+			}
+
+			if len(repo.Include) > 0 {
+				if !include[r.Name] {
+					continue
+				}
+			}
+
+			if !isWithinLastActivity(client, r, repo, sub) {
+				continue
+			}
+
+			repos = append(repos, types.Repo{
+				Name:        r.Name,
+				URL:         urls.HTTP,
+				SSHURL:      urls.SSH,
+				Token:       token,
+				Origin:      repo,
+				Owner:       repo.User,
+				Hoster:      types.GetHost(repo.URL),
+				Description: r.Description,
+				Issues:      GetIssues(&r, client, repo, urls.HTTP),
+				NoTokenUser: true,
+			})
+		}
 	}
 
 	return repos, ran
@@ -247,7 +257,6 @@ func GetOrCreate(destination types.GenRepo, repo types.Repo) (string, error) {
 	if destination.URL == "" {
 		destination.URL = "https://code.onedev.io/"
 	}
-	sub = logger.CreateSubLogger("stage", "onedev", "url", destination.URL)
 
 	if destination.Token != "" || destination.TokenFile != "" {
 		client = onedev.NewClient(destination.URL, onedev.SetToken(destination.GetToken()))
@@ -326,6 +335,7 @@ func GetOrCreate(destination types.GenRepo, repo types.Repo) (string, error) {
 
 // GetIssues get issues
 func GetIssues(repo *onedev.Project, client *onedev.Client, conf types.GenRepo, repourl string) map[string]interface{} {
+	sub := logger.CreateSubLogger("stage", "onedev", "url", conf.URL)
 	issues := map[string]interface{}{}
 	if conf.Issues {
 		name := strings.TrimPrefix(repourl, conf.URL)

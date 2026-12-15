@@ -12,8 +12,6 @@ import (
 	"github.com/rs/zerolog"
 )
 
-var sub zerolog.Logger
-
 func getOrgVisibility(visibility string) gitea.VisibleType {
 	switch visibility {
 	case "public":
@@ -45,7 +43,7 @@ func Backup(r types.Repo, d types.GenRepo, dry bool) bool {
 	if d.URL == "" {
 		d.URL = "https://gitea.com/"
 	}
-	sub = logger.CreateSubLogger("stage", "gitea", "url", d.URL)
+	sub := logger.CreateSubLogger("stage", "gitea", "url", d.URL)
 	sub.Info().
 		Msgf("mirroring %s to %s", types.Blue(r.Name), d.URL)
 
@@ -212,7 +210,7 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 		if repo.URL == "" {
 			repo.URL = "https://gitea.com"
 		}
-		sub = logger.CreateSubLogger("stage", "gitea", "url", repo.URL)
+		sub := logger.CreateSubLogger("stage", "gitea", "url", repo.URL)
 		err := repo.Filter.ParseDuration()
 		if err != nil {
 			sub.Warn().
@@ -420,7 +418,7 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 				continue
 			}
 			for {
-				o := getOrgRepos(client, org, orgopt, repo)
+				o := getOrgRepos(client, org, orgopt, repo, sub)
 				if len(o) == 0 {
 					break
 				}
@@ -540,7 +538,7 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 }
 
 func getOrgRepos(client *gitea.Client, org *gitea.Organization,
-	orgopt gitea.ListOptions, repo types.GenRepo,
+	orgopt gitea.ListOptions, repo types.GenRepo, sub zerolog.Logger,
 ) []*gitea.Repository {
 	o, _, err := client.ListOrgRepos(org.UserName,
 		gitea.ListOrgReposOptions{ListOptions: orgopt})
@@ -553,6 +551,7 @@ func getOrgRepos(client *gitea.Client, org *gitea.Organization,
 
 // GetIssues get issues
 func GetIssues(repo *gitea.Repository, client *gitea.Client, conf types.GenRepo) map[string]interface{} {
+	sub := logger.CreateSubLogger("stage", "gitea", "url", conf.URL)
 	issues := map[string]interface{}{}
 	if conf.Issues {
 		listOptions := gitea.ListIssueOption{State: gitea.StateAll, ListOptions: gitea.ListOptions{PageSize: 100}}
@@ -593,7 +592,6 @@ func GetOrCreate(destination types.GenRepo, repo types.Repo) (string, error) {
 	if destination.URL == "" {
 		destination.URL = "https://gitea.com/"
 	}
-	sub = logger.CreateSubLogger("stage", "gitea", "url", destination.URL)
 
 	giteaclient, err := gitea.NewClient(destination.URL, gitea.SetToken(destination.GetToken()))
 	if err != nil {

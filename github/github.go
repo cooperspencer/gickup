@@ -46,8 +46,6 @@ type V4Repo struct {
 	Repository string
 }
 
-var sub zerolog.Logger
-
 // githubInstanceURL returns the canonical base URL for a GitHub instance.
 // Defaults to "https://github.com" if rawURL is empty.
 func githubInstanceURL(rawURL string) string {
@@ -130,7 +128,7 @@ func newGithubClient(ctx context.Context, repo types.GenRepo) (*github.Client, s
 	return github.NewClient(tc), token, nil
 }
 
-func getv4(token, user, instanceURL string) []V4Repo {
+func getv4(token, user, instanceURL string, sub zerolog.Logger) []V4Repo {
 	repos := []V4Repo{}
 	tokenSource := oauth2.StaticTokenSource(
 		&oauth2.Token{AccessToken: token},
@@ -197,7 +195,7 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 	for _, repo := range conf.Source.Github {
 		instURL := githubInstanceURL(repo.URL)
 		hoster := hosterFromURL(instURL)
-		sub = logger.CreateSubLogger("stage", "github", "url", instURL)
+		sub := logger.CreateSubLogger("stage", "github", "url", instURL)
 		err := repo.Filter.ParseDuration()
 		if err != nil {
 			sub.Warn().
@@ -246,7 +244,7 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 			if repo.HasAppAuth() {
 				sub.Warn().Msg("contributed repos are not supported with GitHub App authentication, skipping")
 			} else {
-				for _, r := range getv4(token, v4user, instURL) {
+				for _, r := range getv4(token, v4user, instURL, sub) {
 					githubRepo, _, err := client.Repositories.Get(context.Background(), r.User, r.Repository)
 					if err != nil {
 						sub.Error().
@@ -502,7 +500,6 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 // GetOrCreate returns the destination's clone URL and resolved push token,
 // creating the repository if needed.
 func GetOrCreate(destination types.GenRepo, repo types.Repo) (string, string, error) {
-	sub = logger.CreateSubLogger("stage", "github", "url", githubInstanceURL(destination.URL))
 	client, token, err := newGithubClient(context.TODO(), destination)
 	if err != nil {
 		return "", "", err
@@ -556,6 +553,7 @@ func GetOrCreate(destination types.GenRepo, repo types.Repo) (string, string, er
 
 // GetIssues get issues
 func GetIssues(repo *github.Repository, client *github.Client, conf types.GenRepo) map[string]interface{} {
+	sub := logger.CreateSubLogger("stage", "github", "url", githubInstanceURL(conf.URL))
 	issues := map[string]interface{}{}
 	if conf.Issues {
 		listOptions := &github.IssueListByRepoOptions{State: "all", ListCursorOptions: github.ListCursorOptions{PerPage: 100}}

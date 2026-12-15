@@ -9,10 +9,7 @@ import (
 	"github.com/cooperspencer/gickup/types"
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
-	"github.com/rs/zerolog"
 )
-
-var sub zerolog.Logger
 
 // getCredentials returns the appropriate credentials based on the S3Repo configuration
 func getCredentials(s3repo types.S3Repo) *credentials.Credentials {
@@ -80,7 +77,7 @@ func UploadDirToS3(directory string, s3repo types.S3Repo, options *minio.PutObje
 
 // DeleteObjectsNotInRepo deletes objects from the bucket that are not present in the repository
 func DeleteObjectsNotInRepo(directory, bucketdir string, s3repo types.S3Repo) error {
-	sub = logger.CreateSubLogger("stage", "s3", "endpoint", s3repo.Endpoint, "bucket", s3repo.Bucket)
+	sub := logger.CreateSubLogger("stage", "s3", "endpoint", s3repo.Endpoint, "bucket", s3repo.Bucket)
 	// Initialize minio client object.
 	client, err := minio.New(s3repo.Endpoint, &minio.Options{
 		Creds:  getCredentials(s3repo),

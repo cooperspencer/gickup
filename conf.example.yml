@@ -44,8 +44,9 @@ source:
     # - app_id: 123456                              # GitHub App ID (numeric)
     #   app_installation_id: 78901234               # Installation ID of the App on the target account
     #   app_private_key_file: /path/to/private.pem  # path to the App's RSA private key PEM file
-    #   user: some-user                             # user or org whose repos to back up (optional if App is self-installed)
-    #   organization: some-org                      # alternatively back up an organization's repos
+    #   user: some-user                             # user whose repos to back up (optional if App is self-installed)
+    #   includeorgs:                                # optionally restrict to specific organizations
+    #     - some-org
     #   ssh: false                                  # note: 'contributed' is not supported with App auth
   gitea:
     - token: some-token
@@ -176,7 +177,7 @@ source:
         lastactivity: 1y # only clone repos which had activity during the last year
   onedev:
     - user: some-user # the user you want to clone the repositories from.
-      url: http(s)://url-to-onedev # if empty, it uses https://bitbucket.org
+      url: http(s)://url-to-onedev # if empty, it uses https://code.onedev.io/
       username: your-user # user is used to clone the repo with
       password: your-password
       ssh: true # can be true or false

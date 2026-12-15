@@ -2,15 +2,19 @@ package apprise
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/cooperspencer/gickup/types"
 )
+
+var httpClient = &http.Client{Timeout: 30 * time.Second}
 
 type Request struct {
 	Title string   `json:"title,omitempty"`
@@ -46,7 +50,13 @@ func Notify(title, msg string, config types.AppriseConfig) error {
 		url += config.Config
 	}
 
-	resp, err := http.Post(url, "application/json", bytes.NewBuffer(jsonData)) //nolint:noctx
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, url, bytes.NewBuffer(jsonData))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		return err
 	}

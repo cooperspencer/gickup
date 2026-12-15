@@ -8,10 +8,7 @@ import (
 	"github.com/cooperspencer/gickup/logger"
 	"github.com/cooperspencer/gickup/types"
 	"github.com/ktrysmt/go-bitbucket"
-	"github.com/rs/zerolog"
 )
-
-var sub zerolog.Logger
 
 func extractCloneURLs(links map[string]interface{}) (string, string) {
 	cloneLinks, _ := links["clone"].([]interface{})
@@ -74,7 +71,7 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 		if repo.URL == "" {
 			repo.URL = bitbucket.DEFAULT_BITBUCKET_API_BASE_URL
 		}
-		sub = logger.CreateSubLogger("stage", "bitbucket", "url", repo.URL)
+		sub := logger.CreateSubLogger("stage", "bitbucket", "url", repo.URL)
 
 		client, err := bitbucket.NewBasicAuth(repo.Email, repo.Password)
 		if err != nil {

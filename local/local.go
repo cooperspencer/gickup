@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math/rand"
+	"math/rand/v2"
 	"net"
 	"os"
 	"path"
@@ -29,13 +29,8 @@ import (
 	gossh "golang.org/x/crypto/ssh"
 )
 
-var (
-	gitc = gitcmd.GitCmd{}
-	sub  zerolog.Logger
-
-	// retryDelay is the pause between failed attempts; tests shorten it.
-	retryDelay = 5 * time.Second
-)
+// retryDelay is the pause between failed attempts; tests shorten it.
+var retryDelay = 5 * time.Second
 
 // tokenAuth returns the HTTP basic auth for a repo that authenticates via token.
 func tokenAuth(repo types.Repo) *http.BasicAuth {
@@ -66,7 +61,8 @@ func toGitCmdAuth(auth transport.AuthMethod) *gitcmd.Auth {
 
 // Locally TODO.
 func Locally(repo types.Repo, l types.Local, dry bool) bool {
-	sub = logger.CreateSubLogger("stage", "locally", "path", l.Path)
+	sub := logger.CreateSubLogger("stage", "locally", "path", l.Path)
+	var gitc gitcmd.GitCmd
 	if l.LFS {
 		g, err := gitcmd.New()
 		if err != nil {
@@ -153,7 +149,7 @@ func Locally(repo types.Repo, l types.Local, dry bool) bool {
 			sub.Info().
 				Msgf("cloning %s", types.Green(repo.Name))
 
-			err := cloneRepository(repo, auth, dry, l)
+			err := cloneRepository(repo, auth, dry, l, gitc, sub)
 			if err != nil {
 				// Stays a warning on purpose (upstream #310, owner decision): nothing was
 				// backed up before, so nothing is lost, and it must not fail the run.
@@ -219,7 +215,7 @@ func Locally(repo types.Repo, l types.Local, dry bool) bool {
 			sub.Info().
 				Msgf("opening %s locally", types.Green(repo.Name))
 
-			err := updateRepository(repo, auth, dry, l)
+			err := updateRepository(repo, auth, dry, l, gitc, sub)
 			if err != nil {
 				switch {
 				case errors.Is(err, git.NoErrAlreadyUpToDate):
@@ -310,7 +306,7 @@ func Locally(repo types.Repo, l types.Local, dry bool) bool {
 		}
 
 		if l.Keep > 0 && !dry {
-			if err := pruneOldBackups(filepath.Dir(filepath.Join(l.Path, repo.Name)), repo.Name, l); err != nil {
+			if err := pruneOldBackupsWithLogger(filepath.Dir(filepath.Join(l.Path, repo.Name)), repo.Name, l, sub); err != nil {
 				sub.Error().
 					Str("repo", repo.Name).Msg(err.Error())
 
@@ -326,6 +322,10 @@ func Locally(repo types.Repo, l types.Local, dry bool) bool {
 
 // pruneOldBackups enforces l.Keep by removing the oldest timestamped backups
 func pruneOldBackups(parentdir string, repoName string, l types.Local) error {
+	return pruneOldBackupsWithLogger(parentdir, repoName, l, logger.CreateSubLogger("stage", "locally", "path", l.Path))
+}
+
+func pruneOldBackupsWithLogger(parentdir string, repoName string, l types.Local, sub zerolog.Logger) error {
 	files, err := os.ReadDir(parentdir)
 	if err != nil {
 		return err
@@ -398,7 +398,7 @@ func sanitizeRemote(r *git.Repository, cleanURL string) error {
 	return nil
 }
 
-func updateRepository(repo types.Repo, auth transport.AuthMethod, dry bool, l types.Local) error {
+func updateRepository(repo types.Repo, auth transport.AuthMethod, dry bool, l types.Local, gitc gitcmd.GitCmd, sub zerolog.Logger) error {
 	r, err := git.PlainOpen(filepath.Join(l.Path, repo.Name))
 	if err != nil {
 		return err
@@ -488,7 +488,7 @@ func listRemote(url string, auth transport.AuthMethod) error {
 	return err
 }
 
-func cloneRepository(repo types.Repo, auth transport.AuthMethod, dry bool, l types.Local) error {
+func cloneRepository(repo types.Repo, auth transport.AuthMethod, dry bool, l types.Local, gitc gitcmd.GitCmd, sub zerolog.Logger) error {
 	if dry {
 		return nil
 	}
@@ -559,38 +559,31 @@ func cloneRepository(repo types.Repo, auth transport.AuthMethod, dry bool, l typ
 }
 
 func testSSHConnection(site types.Site, sshAuth goph.Auth) error {
-	_, err := goph.NewConn(&goph.Config{
+	client, err := goph.NewConn(&goph.Config{
 		User:     site.User,
 		Addr:     site.URL,
 		Port:     uint(site.Port),
 		Auth:     sshAuth,
 		Callback: VerifyHost,
 	})
+	if err == nil && client != nil {
+		_ = client.Close()
+	}
 
 	return err
 }
 
 // VerifyHost TODO.
 func VerifyHost(host string, remote net.Addr, key gossh.PublicKey) error {
-	// Got from the example from
-	// https://github.com/melbahja/goph/blob/master/examples/goph/main.go
-	//
-	// If you want to connect to new hosts.
-	// here your should check new connections public keys
-	// if the key not trusted you shuld return an error
-	//
-
 	// hostFound: is host in known hosts file.
 	// err: error if key not in known hosts file
 	// OR host in known hosts file but key changed!
 	hostFound, err := goph.CheckKnownHost(host, remote, key, "")
 	// Host in known hosts but key mismatch!
 	// Maybe because of MAN IN THE MIDDLE ATTACK!
-	/*
-		if hostFound && err != nil {
-			return err
-		}
-	*/
+	if hostFound && err != nil {
+		return err
+	}
 	// handshake because public key already exists.
 	if hostFound && err == nil {
 		return nil
@@ -650,11 +643,10 @@ func tempCloneBase(repo types.Repo, tempdir string, isBare bool) (*git.Repositor
 	logSub := logger.CreateSubLogger("stage", "tempclone", "url", cloneURL)
 
 	if repo.Origin.LFS {
-		g, err := gitcmd.New()
+		gitc, err := gitcmd.New()
 		if err != nil {
 			return nil, err
 		}
-		gitc = g
 
 		err = gitc.Clone(cloneURL, tempdir, isBare, false, cmdAuth)
 		if err != nil {
@@ -749,7 +741,6 @@ func tempCloneBase(repo types.Repo, tempdir string, isBare bool) (*git.Repositor
 
 // CreateRemotePush pushes to url using the caller's resolved token or SSH configuration.
 func CreateRemotePush(repo *git.Repository, destination types.GenRepo, url, token string, lfs bool) error {
-	sub = logger.CreateSubLogger("stage", "tempclone", "url", url)
 	var auth transport.AuthMethod
 	if destination.SSH {
 		if destination.SSHKey == "" {
@@ -784,11 +775,10 @@ func CreateRemotePush(repo *git.Repository, destination types.GenRepo, url, toke
 		}
 	}
 	if lfs {
-		g, err := gitcmd.New()
+		gitc, err := gitcmd.New()
 		if err != nil {
 			return err
 		}
-		gitc = g
 		worktree, err := repo.Worktree()
 		if err != nil {
 			return err
@@ -876,11 +866,10 @@ func getPushRefSpecs(repo *git.Repository, skip plumbing.ReferenceName) ([]confi
 
 func RandomString(length int) string {
 	charset := "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
-	seededRand := rand.New(rand.NewSource(time.Now().UnixNano()))
 
 	b := make([]byte, length)
 	for i := range b {
-		b[i] = charset[seededRand.Intn(len(charset))]
+		b[i] = charset[rand.IntN(len(charset))]
 	}
 	return string(b)
 }
