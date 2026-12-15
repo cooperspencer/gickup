@@ -42,7 +42,9 @@ func CreateLogger(conf types.Logging) zerolog.Logger {
 	writers = append(writers, zerolog.ConsoleWriter{Out: os.Stderr, TimeFormat: conf.Timeformat})
 
 	if conf.FileLogging.File != "" {
-		writers = append(writers, NewRollingFile(conf.FileLogging))
+		if rf := NewRollingFile(conf.FileLogging); rf != nil {
+			writers = append(writers, rf)
+		}
 	}
 
 	mw := io.MultiWriter(writers...)

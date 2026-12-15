@@ -55,3 +55,21 @@ func TestWarnDoesNotSetExitCode(t *testing.T) {
 		t.Fatalf("GetExitCode() after warn = %d, want 0", got)
 	}
 }
+
+func TestCreateLoggerHandlesFailedRollingFile(t *testing.T) {
+	t.Parallel()
+
+	blockingFile := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(blockingFile, []byte("x"), 0o600); err != nil {
+		t.Fatalf("write blocking file: %v", err)
+	}
+
+	l := CreateLogger(types.Logging{
+		FileLogging: types.FileLogging{
+			Dir:  filepath.Join(blockingFile, "subdir"),
+			File: "gickup.log",
+		},
+	})
+	// Must not panic even though NewRollingFile returned nil.
+	l.Info().Msg("hello")
+}

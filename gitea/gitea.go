@@ -77,7 +77,7 @@ func Backup(r types.Repo, d types.GenRepo, dry bool) bool {
 	}
 
 	if d.User != "" {
-		user, _, err = giteaclient.GetUserInfo(d.User)
+		targetUser, _, err := giteaclient.GetUserInfo(d.User)
 		if err != nil {
 			if d.CreateOrg {
 				org, _, err := giteaclient.CreateOrg(gitea.CreateOrgOption{
@@ -89,13 +89,17 @@ func Backup(r types.Repo, d types.GenRepo, dry bool) bool {
 						Msg(err.Error())
 					return false
 				}
-				user.ID = org.ID
-				user.UserName = org.UserName
+				user = &gitea.User{
+					ID:       org.ID,
+					UserName: org.UserName,
+				}
 			} else {
 				sub.Error().
 					Msg(err.Error())
 				return false
 			}
+		} else {
+			user = targetUser
 		}
 	}
 
@@ -231,6 +235,12 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 			client, err = gitea.NewClient(repo.URL)
 		}
 
+		if err != nil {
+			sub.Error().
+				Msg(err.Error())
+			continue
+		}
+
 		if token != "" && repo.User == "" {
 			user, _, err := client.GetMyUserInfo()
 			if err != nil {
@@ -241,21 +251,12 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 			repo.User = user.UserName
 		}
 
-		if err != nil {
-			sub.Error().
-				Msg(err.Error())
-			continue
-		}
-
 		for {
-			repos, status, err := client.ListUserRepos(repo.User, opt)
+			repos, _, err := client.ListUserRepos(repo.User, opt)
 			if err != nil {
 				sub.Error().
 					Msg(err.Error())
-				if status != nil && status.StatusCode == http.StatusNotFound {
-					break
-				}
-				continue
+				break
 			}
 			if len(repos) == 0 {
 				break
@@ -411,22 +412,15 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 			if excludeorgs[org.UserName] {
 				continue
 			}
+			if len(includeorgs) > 0 && !includeorgs[org.UserName] {
+				continue
+			}
 			for {
-				if len(includeorgs) > 0 {
-					if includeorgs[org.UserName] {
-						o := getOrgRepos(client, org, orgopt, repo)
-						if len(o) == 0 {
-							break
-						}
-						orgrepos = append(orgrepos, o...)
-					}
-				} else {
-					o := getOrgRepos(client, org, orgopt, repo)
-					if len(o) == 0 {
-						break
-					}
-					orgrepos = append(orgrepos, o...)
+				o := getOrgRepos(client, org, orgopt, repo)
+				if len(o) == 0 {
+					break
 				}
+				orgrepos = append(orgrepos, o...)
 				orgopt.Page++
 			}
 		}
@@ -613,7 +607,7 @@ func GetOrCreate(destination types.GenRepo, repo types.Repo) (string, error) {
 	}
 
 	if destination.User != "" {
-		user, _, err = giteaclient.GetUserInfo(destination.User)
+		targetUser, _, err := giteaclient.GetUserInfo(destination.User)
 		if err != nil {
 			if destination.CreateOrg {
 				org, _, err := giteaclient.CreateOrg(gitea.CreateOrgOption{
@@ -623,11 +617,15 @@ func GetOrCreate(destination types.GenRepo, repo types.Repo) (string, error) {
 				if err != nil {
 					return "", err
 				}
-				user.ID = org.ID
-				user.UserName = org.UserName
+				user = &gitea.User{
+					ID:       org.ID,
+					UserName: org.UserName,
+				}
 			} else {
 				return "", err
 			}
+		} else {
+			user = targetUser
 		}
 	}
 

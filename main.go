@@ -59,14 +59,11 @@ var cli struct {
 
 var version = "unknown"
 
-func readConfigFile(configfile string) []*types.Conf {
+func readConfigFileWithErr(configfile string) ([]*types.Conf, error) {
 	conf := []*types.Conf{}
 	cfgdata, err := os.Open(filepath.Clean(configfile))
 	if err != nil {
-		log.Fatal().
-			Str("stage", "readconfig").
-			Str("file", configfile).
-			Msgf("Cannot open config file from %s", types.Red(configfile))
+		return nil, fmt.Errorf("cannot open config file from %s: %w", types.Red(configfile), err)
 	}
 	defer cfgdata.Close()
 
@@ -81,16 +78,9 @@ func readConfigFile(configfile string) []*types.Conf {
 			break
 		} else if err != nil {
 			if len(conf) > 0 {
-				log.Fatal().
-					Str("stage", "readconfig").
-					Str("file", configfile).
-					Msgf("an error occurred in the %d place of %s", i, configfile)
-			} else {
-				log.Fatal().
-					Str("stage", "readconfig").
-					Str("file", configfile).
-					Msg(err.Error())
+				return nil, fmt.Errorf("an error occurred in the %d place of %s: %w", i, configfile, err)
 			}
+			return nil, err
 		}
 
 		if reflect.ValueOf(c).IsZero() {
@@ -108,6 +98,18 @@ func readConfigFile(configfile string) []*types.Conf {
 			conf = append(conf, &c)
 			i++
 		}
+	}
+
+	return conf, nil
+}
+
+func readConfigFile(configfile string) []*types.Conf {
+	conf, err := readConfigFileWithErr(configfile)
+	if err != nil {
+		log.Fatal().
+			Str("stage", "readconfig").
+			Str("file", configfile).
+			Msg(err.Error())
 	}
 
 	return conf
@@ -1300,8 +1302,26 @@ func runBackup(conf *types.Conf, num int) {
 func playsForever(c *cron.Cron, conffiles []string, confs []*types.Conf) bool {
 	for {
 		checkconfigs := []*types.Conf{}
+		readFailed := false
 		for _, f := range conffiles {
-			checkconfigs = append(checkconfigs, readConfigFile(f)...)
+			parsed, err := readConfigFileWithErr(f)
+			if err != nil {
+				log.Error().
+					Str("stage", "readconfig").
+					Str("file", f).
+					Msg(err.Error())
+				readFailed = true
+				break
+			}
+			checkconfigs = append(checkconfigs, parsed...)
+		}
+
+		if readFailed || len(checkconfigs) == 0 {
+			if !readFailed {
+				log.Warn().Str("stage", "readconfig").Msg("config reload produced no valid configurations; keeping previous config")
+			}
+			time.Sleep(5 * time.Second)
+			continue
 		}
 
 		if checkconfigs[0].HasValidCronSpec() {
@@ -1378,6 +1398,12 @@ func main() {
 			}
 			cli.Configfiles[i] = absf
 			confs = append(confs, readConfigFile(absf)...)
+		}
+
+		if len(confs) == 0 {
+			log.Fatal().
+				Str("stage", "readconfig").
+				Msg("no valid configuration found")
 		}
 
 		logConf := confs[0].Log

@@ -137,6 +137,13 @@ func Locally(repo types.Repo, l types.Local, dry bool) bool {
 
 	for x := 1; x <= tries; x++ {
 		stat, err := os.Stat(filepath.Join(l.Path, repo.Name))
+		if err != nil && !os.IsNotExist(err) {
+			sub.Error().
+				Str("repo", repo.Name).
+				Msg(err.Error())
+
+			return false
+		}
 		if os.IsNotExist(err) {
 			sub.Info().
 				Msgf("cloning %s", types.Green(repo.Name))
@@ -488,17 +495,17 @@ func cloneRepository(repo types.Repo, auth transport.AuthMethod, dry bool, l typ
 
 		err := site.GetValues(url)
 		if err != nil {
-			sub.Fatal().Str("repo", repo.Name).Msg(err.Error())
+			return err
 		}
 
 		sshAuth, err := goph.Key(repo.Origin.SSHKey, "")
 		if err != nil {
-			sub.Fatal().Str("repo", repo.Name).Msg(err.Error())
+			return err
 		}
 
 		err = testSSHConnection(site, sshAuth)
 		if err != nil {
-			sub.Fatal().Str("repo", repo.Name).Msg(err.Error())
+			return err
 		}
 	}
 
@@ -717,17 +724,17 @@ func CreateRemotePush(repo *git.Repository, destination types.GenRepo, url, toke
 
 		err := site.GetValues(url)
 		if err != nil {
-			sub.Fatal().Msg(err.Error())
+			return err
 		}
 
 		sshAuth, err := goph.Key(destination.SSHKey, "")
 		if err != nil {
-			sub.Fatal().Msg(err.Error())
+			return err
 		}
 
 		err = testSSHConnection(site, sshAuth)
 		if err != nil {
-			sub.Fatal().Msg(err.Error())
+			return err
 		}
 		if destination.SSHKey == "" {
 			home := os.Getenv("HOME")
@@ -787,7 +794,10 @@ func CreateRemotePush(repo *git.Repository, destination types.GenRepo, url, toke
 		return err
 	}
 
-	headref, _ := repo.Head()
+	headref, err := repo.Head()
+	if err != nil {
+		return err
+	}
 
 	pushoptions := git.PushOptions{Force: destination.Force, Auth: auth, RemoteName: remote.Config().Name, RefSpecs: []config.RefSpec{config.RefSpec(fmt.Sprintf("%s:%s", headref.Name(), headref.Name()))}}
 

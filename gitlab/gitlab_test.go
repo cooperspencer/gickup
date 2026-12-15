@@ -1,8 +1,12 @@
 package gitlab
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"testing"
+	"time"
 
+	"github.com/cooperspencer/gickup/types"
 	gitlab "gitlab.com/gitlab-org/api/client-go"
 )
 
@@ -31,5 +35,26 @@ func TestGetRepoVisibility(t *testing.T) {
 				t.Fatalf("getRepoVisibility(%q, %t) = %q, want %q", test.configured, test.sourcePrivate, got, test.want)
 			}
 		})
+	}
+}
+
+//nolint:paralleltest // Mutates package-level issueRetryDelay and sub logger.
+func TestGetIssuesNetworkErrorDoesNotPanic(t *testing.T) {
+	origDelay := issueRetryDelay
+	issueRetryDelay = time.Millisecond
+	t.Cleanup(func() { issueRetryDelay = origDelay })
+
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	closedURL := server.URL
+	server.Close()
+
+	client, err := gitlab.NewClient("tok", gitlab.WithBaseURL(closedURL), gitlab.WithCustomRetryMax(0))
+	if err != nil {
+		t.Fatalf("gitlab.NewClient() error = %v", err)
+	}
+
+	issues := GetIssues(&gitlab.Project{ID: 1, Name: "demo"}, client, types.GenRepo{Issues: true})
+	if len(issues) != 0 {
+		t.Fatalf("expected 0 issues on network error, got %d", len(issues))
 	}
 }

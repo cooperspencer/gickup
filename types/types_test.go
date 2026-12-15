@@ -372,6 +372,22 @@ func TestSiteGetValuesScpStyle(t *testing.T) {
 	}
 }
 
+func TestSiteGetValuesMalformedURLReturnsError(t *testing.T) {
+	t.Parallel()
+
+	for _, rawURL := range []string{
+		"https://github.com/org/repo.git",
+		"no-at-sign",
+		"@example.com:org/repo.git",
+		"git@:org/repo.git",
+	} {
+		var site Site
+		if err := site.GetValues(rawURL); err == nil {
+			t.Fatalf("GetValues(%q) error = nil, want error", rawURL)
+		}
+	}
+}
+
 func TestGetMap(t *testing.T) {
 	t.Parallel()
 

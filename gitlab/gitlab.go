@@ -14,7 +14,10 @@ import (
 	gitlab "gitlab.com/gitlab-org/api/client-go"
 )
 
-var sub zerolog.Logger
+var (
+	sub             zerolog.Logger
+	issueRetryDelay = 5 * time.Second
+)
 
 func getRepoVisibility(visibility string, private bool) gitlab.VisibilityValue {
 	switch strings.ToLower(strings.TrimSpace(visibility)) {
@@ -292,7 +295,7 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 				if r.StarCount < int64(repo.Filter.Stars) {
 					continue
 				}
-				if time.Since(*r.LastActivityAt) > repo.Filter.LastActivityDuration && repo.Filter.LastActivityDuration != 0 {
+				if r.LastActivityAt != nil && time.Since(*r.LastActivityAt) > repo.Filter.LastActivityDuration && repo.Filter.LastActivityDuration != 0 {
 					continue
 				}
 				if exclude[r.Name] {
@@ -461,7 +464,7 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 						if r.StarCount < int64(repo.Filter.Stars) {
 							continue
 						}
-						if time.Since(*r.LastActivityAt) > repo.Filter.LastActivityDuration && repo.Filter.LastActivityDuration != 0 {
+						if r.LastActivityAt != nil && time.Since(*r.LastActivityAt) > repo.Filter.LastActivityDuration && repo.Filter.LastActivityDuration != 0 {
 							continue
 						}
 
@@ -576,13 +579,13 @@ func GetIssues(repo *gitlab.Project, client *gitlab.Client, conf types.GenRepo) 
 		for {
 			i, response, err := client.Issues.ListProjectIssues(repo.ID, listOptions)
 			if err != nil {
-				if response.StatusCode == http.StatusForbidden {
+				if response != nil && response.StatusCode == http.StatusForbidden {
 					sub.Error().Err(err).Str("repo", repo.Name).Msg("can't fetch issues")
 					return issues
 				}
 				if errorcount < 5 {
 					sub.Warn().Err(err).Str("repo", repo.Name).Msg("can't fetch issues")
-					time.Sleep(5 * time.Second)
+					time.Sleep(issueRetryDelay)
 					errorcount++
 				} else {
 					return issues

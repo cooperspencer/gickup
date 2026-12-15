@@ -44,7 +44,7 @@ func Backup(r types.Repo, d types.GenRepo, dry bool) bool {
 	}
 
 	if d.User != "" {
-		user, err = gogsclient.GetUserInfo(d.User)
+		targetUser, err := gogsclient.GetUserInfo(d.User)
 		if err != nil {
 			if d.CreateOrg {
 				org, err := gogsclient.CreateOrg(gogs.CreateOrgOption{
@@ -55,13 +55,17 @@ func Backup(r types.Repo, d types.GenRepo, dry bool) bool {
 						Msg(err.Error())
 					return false
 				}
-				user.ID = org.ID
-				user.UserName = org.UserName
+				user = &gogs.User{
+					ID:       org.ID,
+					UserName: org.UserName,
+				}
 			} else {
 				sub.Error().
 					Msg(err.Error())
 				return false
 			}
+		} else {
+			user = targetUser
 		}
 	}
 
@@ -267,35 +271,16 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 			if excludeorgs[org.UserName] {
 				continue
 			}
-			for {
-				if len(includeorgs) > 0 {
-					if includeorgs[org.UserName] {
-						o, err := client.ListOrgRepos(org.UserName)
-						if err != nil {
-							sub.Error().
-								Msg(err.Error())
-						}
-
-						if len(o) == 0 {
-							break
-						}
-
-						orgrepos = append(orgrepos, o...)
-					}
-				} else {
-					o, err := client.ListOrgRepos(org.UserName)
-					if err != nil {
-						sub.Error().
-							Msg(err.Error())
-					}
-
-					if len(o) == 0 {
-						break
-					}
-
-					orgrepos = append(orgrepos, o...)
-				}
+			if len(includeorgs) > 0 && !includeorgs[org.UserName] {
+				continue
 			}
+			o, err := client.ListOrgRepos(org.UserName)
+			if err != nil {
+				sub.Error().
+					Msg(err.Error())
+				continue
+			}
+			orgrepos = append(orgrepos, o...)
 		}
 		for _, r := range orgrepos {
 			if repo.Filter.ExcludeForks {
@@ -431,7 +416,7 @@ func GetOrCreate(destination types.GenRepo, repo types.Repo) (string, error) {
 	}
 
 	if destination.User != "" {
-		user, err = gogsclient.GetUserInfo(destination.User)
+		targetUser, err := gogsclient.GetUserInfo(destination.User)
 		if err != nil {
 			if destination.CreateOrg {
 				org, err := gogsclient.CreateOrg(gogs.CreateOrgOption{
@@ -440,11 +425,15 @@ func GetOrCreate(destination types.GenRepo, repo types.Repo) (string, error) {
 				if err != nil {
 					return "", err
 				}
-				user.ID = org.ID
-				user.UserName = org.UserName
+				user = &gogs.User{
+					ID:       org.ID,
+					UserName: org.UserName,
+				}
 			} else {
 				return "", err
 			}
+		} else {
+			user = targetUser
 		}
 	}
 

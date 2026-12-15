@@ -512,11 +512,17 @@ func (s *Site) GetValues(rawURL string) error {
 		return nil
 	}
 
-	userurl := strings.Split(rawURL, "@")
-	s.User = userurl[0]
+	userPart, hostPart, ok := strings.Cut(rawURL, "@")
+	if !ok || userPart == "" || hostPart == "" {
+		return fmt.Errorf("invalid ssh url %q", rawURL)
+	}
+	s.User = userPart
 
-	urlport := strings.Split(userurl[1], ":")
-	s.URL = urlport[0]
+	host, _, _ := strings.Cut(hostPart, ":")
+	if host == "" {
+		return fmt.Errorf("invalid ssh url %q: missing host", rawURL)
+	}
+	s.URL = host
 	s.Port = 22
 
 	return nil

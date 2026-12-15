@@ -341,3 +341,31 @@ func TestReadConfigFile_S3UseStaticCredsAbsentSkipsKeyResolution(t *testing.T) {
 		t.Fatal("expected UseStaticCreds to be false when absent from config")
 	}
 }
+
+func TestReadConfigFileWithErrHandlesEmptyAndInvalidFiles(t *testing.T) {
+	t.Parallel()
+
+	emptyPath := t.TempDir() + "/empty.yml"
+	if err := os.WriteFile(emptyPath, []byte("\n---\n"), 0o600); err != nil {
+		t.Fatalf("write empty config: %v", err)
+	}
+	confs, err := readConfigFileWithErr(emptyPath)
+	if err != nil {
+		t.Fatalf("readConfigFileWithErr(empty) error = %v", err)
+	}
+	if len(confs) != 0 {
+		t.Fatalf("expected 0 configs for empty file, got %d", len(confs))
+	}
+
+	badPath := t.TempDir() + "/bad.yml"
+	if err := os.WriteFile(badPath, []byte(":\n  - [invalid"), 0o600); err != nil {
+		t.Fatalf("write invalid config: %v", err)
+	}
+	if _, err := readConfigFileWithErr(badPath); err == nil {
+		t.Fatal("expected error for malformed YAML")
+	}
+
+	if _, err := readConfigFileWithErr(t.TempDir() + "/does-not-exist.yml"); err == nil {
+		t.Fatal("expected error for missing config file")
+	}
+}

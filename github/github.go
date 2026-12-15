@@ -178,7 +178,7 @@ func addWiki(r github.Repository, repo types.GenRepo, token, hoster string) type
 	}
 
 	return types.Repo{
-		Name:        *r.Name + ".wiki",
+		Name:        r.GetName() + ".wiki",
 		URL:         types.DotGitRx.ReplaceAllString(r.GetCloneURL(), ".wiki.git"),
 		SSHURL:      types.DotGitRx.ReplaceAllString(r.GetSSHURL(), ".wiki.git"),
 		Token:       token,
@@ -338,17 +338,15 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 		languages := types.GetMap(repo.Filter.Languages)
 
 		for _, r := range githubrepos {
-			sub.Debug().Msg(*r.CloneURL)
+			sub.Debug().Msg(r.GetCloneURL())
 			if repo.Filter.ExcludeForks {
-				if *r.Fork {
+				if r.GetFork() {
 					continue
 				}
 			}
 			if repo.Filter.ExcludeArchived {
-				if r.Archived != nil {
-					if *r.Archived {
-						continue
-					}
+				if r.GetArchived() {
+					continue
 				}
 			}
 			if len(repo.Filter.Languages) > 0 {
@@ -358,7 +356,7 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 					}
 				}
 			}
-			if *r.StargazersCount < repo.Filter.Stars {
+			if r.GetStargazersCount() < repo.Filter.Stars {
 				continue
 			}
 			if r.PushedAt == nil {
@@ -368,7 +366,7 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 				continue
 			}
 
-			if exclude[*r.Name] {
+			if exclude[r.GetName()] {
 				continue
 			}
 
@@ -376,7 +374,7 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 				continue
 			}
 
-			if include[*r.Name] {
+			if include[r.GetName()] {
 				repos = append(repos, types.Repo{
 					Name:        r.GetName(),
 					URL:         r.GetCloneURL(),
@@ -514,14 +512,14 @@ func GetOrCreate(destination types.GenRepo, repo types.Repo) (string, string, er
 			return "", "", err
 		}
 		dest.User = user
-		login = *user.Login
+		login = user.GetLogin()
 	} else {
 		organization, _, err := client.Organizations.Get(context.TODO(), destination.Organization)
 		if err != nil {
 			return "", "", err
 		}
 		dest.Organization = organization
-		login = *organization.Login
+		login = organization.GetLogin()
 	}
 
 	r, _, err := client.Repositories.Get(context.TODO(), login, repo.Name)
@@ -538,14 +536,14 @@ func GetOrCreate(destination types.GenRepo, repo types.Repo) (string, string, er
 			if destination.Visibility.Repositories == "" {
 				destination.Visibility.Repositories = "private"
 			}
-			r, _, err = client.Repositories.Create(context.TODO(), *dest.Organization.Login, &github.Repository{Name: github.String(repo.Name), Private: github.Bool(destination.Visibility.Repositories == "private"), Visibility: github.String(destination.Visibility.Repositories), Organization: dest.Organization})
+			r, _, err = client.Repositories.Create(context.TODO(), dest.Organization.GetLogin(), &github.Repository{Name: github.String(repo.Name), Private: github.Bool(destination.Visibility.Repositories == "private"), Visibility: github.String(destination.Visibility.Repositories), Organization: dest.Organization})
 			if err != nil {
 				return "", "", err
 			}
 		}
 	}
 
-	return *r.CloneURL, token, nil
+	return r.GetCloneURL(), token, nil
 }
 
 // GetIssues get issues
@@ -555,14 +553,14 @@ func GetIssues(repo *github.Repository, client *github.Client, conf types.GenRep
 		listOptions := &github.IssueListByRepoOptions{State: "all", ListCursorOptions: github.ListCursorOptions{PerPage: 100}}
 		errorcount := 0
 		for {
-			i, response, err := client.Issues.ListByRepo(context.Background(), *repo.Owner.Login, *repo.Name, listOptions)
+			i, response, err := client.Issues.ListByRepo(context.Background(), repo.GetOwner().GetLogin(), repo.GetName(), listOptions)
 			if err != nil {
 				if response != nil && response.StatusCode == http.StatusForbidden {
-					sub.Error().Err(err).Str("repo", *repo.Name).Msg("can't fetch issues")
+					sub.Error().Err(err).Str("repo", repo.GetName()).Msg("can't fetch issues")
 					return issues
 				}
 				if errorcount < 5 {
-					sub.Warn().Err(err).Str("repo", *repo.Name).Msg("can't fetch issues")
+					sub.Warn().Err(err).Str("repo", repo.GetName()).Msg("can't fetch issues")
 					time.Sleep(5 * time.Second)
 					errorcount++
 				} else {
@@ -570,7 +568,7 @@ func GetIssues(repo *github.Repository, client *github.Client, conf types.GenRep
 				}
 			} else {
 				for _, issue := range i {
-					issues[strconv.Itoa(*issue.Number)] = issue
+					issues[strconv.Itoa(issue.GetNumber())] = issue
 				}
 
 				if response.After == "" {

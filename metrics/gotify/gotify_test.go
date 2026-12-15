@@ -57,3 +57,19 @@ func TestNotifyReturnsStatusError(t *testing.T) {
 		t.Fatal("expected status error")
 	}
 }
+
+func TestNotifyInvalidURLAndNetworkErrorDoNotPanic(t *testing.T) {
+	t.Parallel()
+
+	if err := Notify("Backup done", "backup complete", types.PushConfig{Url: "http://\x7f", Token: "tok"}); err == nil {
+		t.Fatal("expected error for invalid URL")
+	}
+
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	closedURL := server.URL
+	server.Close()
+
+	if err := Notify("Backup done", "backup complete", types.PushConfig{Url: closedURL, Token: "tok"}); err == nil {
+		t.Fatal("expected error for unreachable server")
+	}
+}
