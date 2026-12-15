@@ -141,6 +141,61 @@ log:
 	}
 }
 
+func TestReadConfigFile_FRGConfigAndHomeExpansion(t *testing.T) {
+	t.Parallel()
+
+	config := `source:
+  frg:
+    - url: "https://frg.example.com"
+      token_file: "~/frg-src-token"
+      sshkey: "~/frg-src-key"
+destination:
+  frg:
+    - url: "https://frg-backup.example.com"
+      token_file: "~/frg-dst-token"
+      sshkey: "~/frg-dst-key"
+      createorg: true
+      lfs: true
+      mirror:
+        enabled: true
+        mirrorinterval: "4h"
+`
+	f, err := os.CreateTemp(t.TempDir(), "gickup-frg-*.yml")
+	if err != nil {
+		t.Fatalf("create temp file: %v", err)
+	}
+	configPath := f.Name()
+	if _, err := f.WriteString(config); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	f.Close()
+
+	confs := readConfigFile(configPath)
+	if len(confs) != 1 {
+		t.Fatalf("expected 1 config, got %d", len(confs))
+	}
+
+	if len(confs[0].Source.FRG) != 1 || len(confs[0].Destination.FRG) != 1 {
+		t.Fatalf("expected 1 frg source and 1 frg destination, got %d and %d", len(confs[0].Source.FRG), len(confs[0].Destination.FRG))
+	}
+
+	src := confs[0].Source.FRG[0]
+	dst := confs[0].Destination.FRG[0]
+	for name, p := range map[string]string{
+		"frg source token_file":      src.TokenFile,
+		"frg source sshkey":          src.SSHKey,
+		"frg destination token_file": dst.TokenFile,
+		"frg destination sshkey":     dst.SSHKey,
+	} {
+		if strings.HasPrefix(p, "~") {
+			t.Fatalf("%s was not expanded: %q", name, p)
+		}
+	}
+	if !dst.CreateOrg || !dst.LFS || !dst.Mirror.Enabled || dst.Mirror.MirrorInterval != "4h" {
+		t.Fatalf("unexpected frg destination config: %+v", dst)
+	}
+}
+
 func TestReadConfigFile_S3UseStaticCredsTrue(t *testing.T) {
 	t.Parallel()
 

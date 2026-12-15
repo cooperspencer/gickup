@@ -8,7 +8,6 @@
     Backup your Git repositories with ease.
 </h4>
 
-
 <p align="center">
     <strong>
         <a href="https://cooperspencer.github.io/gickup-documentation/" target="_blank">Website</a>
@@ -25,15 +24,15 @@
     </a>
 </p>
 
-
-
 ## What is GICKUP?
+
 Gickup is a tool that allows you to clone/mirror repositories from one host to another.
 This is useful if you want to have a backup of your repositories on another host or on a local server.
 
-
 ### Supported Source and Destinations
+
 You can clone/mirror repositories from:
+
 - Github
 - Gitlab
 - Codeberg (Forgejo)
@@ -43,9 +42,11 @@ You can clone/mirror repositories from:
 - OneDev
 - Sourcehut
 - Opengist
+- frg
 - Any
 
 You can clone/mirror repositories to:
+
 - Github
 - Gitlab
 - Codeberg (Forgejo)
@@ -54,21 +55,22 @@ You can clone/mirror repositories to:
 - OneDev
 - Sourcehut
 - Radicle
+- frg
 - Local
 - S3
 
-
 If your hoster is not listed, feel free to open an issue and I will add it.
 
-
-
 ## How to make a configuration file
+
 [Here is an example](https://github.com/cooperspencer/gickup/blob/main/conf.example.yml)
 
 ## How to run the binary version
+
 `./gickup path-to-conf.yml`
 
 ## How to run the Docker image
+
 ```bash
 mkdir gickup
 wget https://raw.githubusercontent.com/cooperspencer/gickup/main/docker-compose.yml
@@ -77,16 +79,20 @@ docker-compose up
 ```
 
 ### Rootless Docker images
+
 Rootless images run as non-root user `65532:65532` (home directory `/home/gickup`) and are published with the `-rootless` tag suffix for both Alpine and Ubuntu variants:
+
 - Alpine: `buddyspencer/gickup:latest-rootless`, `buddyspencer/gickup:<version>-rootless`, `buddyspencer/gickup:dev-rootless`
 - Ubuntu: `buddyspencer/gickup:ubuntu-latest-rootless`, `buddyspencer/gickup:ubuntu-<version>-rootless`, `buddyspencer/gickup:ubuntu-dev-rootless`
 
 Make sure mounted config, SSH key, and backup volumes are accessible to UID/GID `65532:65532` (or pass `--user <uid>:<gid>`).
 
 ## Compile the binary version
+
 `go build .`
 
 ## Compile the Docker Image
+
 ```bash
 git clone https://github.com/cooperspencer/gickup.git
 cd gickup
@@ -97,6 +103,7 @@ docker-compose up
 ```
 
 To build the rootless image locally:
+
 ```bash
 docker build --target rootless -t gickup:rootless .
 # or for Ubuntu:
@@ -104,10 +111,12 @@ docker build -f Dockerfile.ubuntu --target rootless -t gickup:ubuntu-rootless .
 ```
 
 ## Questions?
+
 If anything is unclear or you have a great idea for the project, feel free to open a discussion about it.
-https://github.com/cooperspencer/gickup/discussions
+<https://github.com/cooperspencer/gickup/discussions>
 
 ## Distribution Packages
+
 |Distribution|Package|Maintainer|
 |---|---|---|
 |Arch|[gickup](https://aur.archlinux.org/packages/gickup/)|[me](https://github.com/cooperspencer)|
@@ -117,9 +126,11 @@ https://github.com/cooperspencer/gickup/discussions
 |Winget|[gickup](https://github.com/microsoft/winget-pkgs/tree/master/manifests/c/cooperspencer/gickup)||
 
 ## Issues
+
 The mirroring to Gitlab doesn't work, or at least I can't test it properly because I have no access to a Gitlab EE instance.
 
 ## Future Ideas
+
 - Additional VCS
   - [GitBucket](https://gitbucket.github.io/)
 - Add minio as a destination

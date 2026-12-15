@@ -16,6 +16,7 @@ import (
 	"github.com/alecthomas/kong"
 	"github.com/cooperspencer/gickup/azureblob"
 	"github.com/cooperspencer/gickup/bitbucket"
+	"github.com/cooperspencer/gickup/frg"
 	"github.com/cooperspencer/gickup/gitea"
 	"github.com/cooperspencer/gickup/github"
 	"github.com/cooperspencer/gickup/gitlab"
@@ -123,6 +124,7 @@ func expandConfigPaths(c *types.Conf) {
 	expandGenRepoPaths(c.Source.OneDev)
 	expandGenRepoPaths(c.Source.Sourcehut)
 	expandGenRepoPaths(c.Source.Opengist)
+	expandGenRepoPaths(c.Source.FRG)
 	expandGenRepoPaths(c.Source.Any)
 
 	expandGenRepoPaths(c.Destination.Gitlab)
@@ -131,6 +133,7 @@ func expandConfigPaths(c *types.Conf) {
 	expandGenRepoPaths(c.Destination.Gogs)
 	expandGenRepoPaths(c.Destination.OneDev)
 	expandGenRepoPaths(c.Destination.Sourcehut)
+	expandGenRepoPaths(c.Destination.FRG)
 
 	for i, local := range c.Destination.Local {
 		c.Destination.Local[i].Path = substituteHomeForTildeInPath(local.Path)
@@ -1003,6 +1006,93 @@ func backup(repos []types.Repo, conf *types.Conf) {
 			}
 		}
 
+		for _, d := range conf.Destination.FRG {
+			if d.MirrorInterval != "" {
+				log.Warn().
+					Str("stage", "frg").
+					Str("url", d.URL).
+					Msg("mirrorinterval is deprecated and will be removed in one of the next releases. please move it under the mirror parameter.")
+			}
+			if !strings.HasSuffix(r.Name, ".wiki") {
+				repotime := time.Now()
+				status := 0
+				if d.Mirror.Enabled {
+					log.Info().
+						Str("stage", "frg").
+						Str("url", d.URL).
+						Msgf("mirroring %s to %s", types.Blue(r.Name), d.URL)
+
+					if !cli.Dry {
+						func() {
+							tempdir, err := os.MkdirTemp(os.TempDir(), fmt.Sprintf("frg-%x", repotime))
+							if err != nil {
+								log.Error().
+									Str("stage", "tempclone").
+									Str("url", r.URL).
+									Msg(err.Error())
+								return
+							}
+
+							defer os.RemoveAll(tempdir)
+							repoCopy := r
+							repoCopy.Origin.LFS = r.Origin.LFS || d.LFS
+							temprepo, err := local.TempClone(repoCopy, tempdir)
+							if err != nil {
+								if errors.Is(err, git.NoErrAlreadyUpToDate) {
+									log.Info().
+										Str("stage", "frg").
+										Str("url", r.URL).
+										Msg(err.Error())
+								} else {
+									log.Error().
+										Str("stage", "tempclone").
+										Str("url", r.URL).
+										Str("git", "clone").
+										Msg(err.Error())
+									return
+								}
+							}
+
+							cloneurl, err := frg.GetOrCreate(d, repoCopy)
+							if err != nil {
+								log.Error().
+									Str("stage", "frg").
+									Str("url", r.URL).
+									Msg(err.Error())
+								return
+							}
+
+							err = local.CreateRemotePush(temprepo, d, cloneurl, d.GetToken(), repoCopy.Origin.LFS)
+							if err != nil {
+								if errors.Is(err, git.NoErrAlreadyUpToDate) {
+									log.Info().
+										Str("stage", "frg").
+										Str("url", r.URL).
+										Msg(err.Error())
+								} else {
+									log.Error().
+										Str("stage", "frg").
+										Str("url", r.URL).
+										Str("git", "push").
+										Msg(err.Error())
+									return
+								}
+							}
+
+							prometheus.RepoTime.WithLabelValues(r.Hoster, r.Name, r.Owner, "frg", d.URL).Set(time.Since(repotime).Seconds())
+							status = 1
+						}()
+					}
+				} else if frg.Backup(r, d, cli.Dry) {
+					prometheus.RepoTime.WithLabelValues(r.Hoster, r.Name, r.Owner, "frg", d.URL).Set(time.Since(repotime).Seconds())
+					status = 1
+				}
+
+				prometheus.RepoSuccess.WithLabelValues(r.Hoster, r.Name, r.Owner, "frg", d.URL).Set(float64(status))
+				prometheus.DestinationBackupsComplete.WithLabelValues("frg").Inc()
+			}
+		}
+
 		for _, d := range conf.Destination.Radicle {
 			repotime := time.Now()
 			status := 0
@@ -1136,6 +1226,12 @@ func runBackup(conf *types.Conf, num int) {
 	repos, ran = opengist.Get(conf)
 	if ran {
 		prometheus.CountReposDiscovered.WithLabelValues("opengist", numstring).Set(float64(len(repos)))
+	}
+	backup(repos, conf)
+
+	repos, ran = frg.Get(conf)
+	if ran {
+		prometheus.CountReposDiscovered.WithLabelValues("frg", numstring).Set(float64(len(repos)))
 	}
 	backup(repos, conf)
 

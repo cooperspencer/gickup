@@ -479,6 +479,66 @@
                         "url"
                     ]
                 },
+                "frg": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "token": {
+                                "$ref": "#/definitions/source/properties/token"
+                            },
+                            "token_file": {
+                                "$ref": "#/definitions/source/properties/token_file"
+                            },
+                            "url": {
+                                "$ref": "#/definitions/source/properties/url"
+                            },
+                            "user": {
+                                "$ref": "#/definitions/source/properties/user"
+                            },
+                            "ssh": {
+                                "$ref": "#/definitions/source/properties/ssh"
+                            },
+                            "sshkey": {
+                                "$ref": "#/definitions/source/properties/sshkey"
+                            },
+                            "exclude": {
+                                "$ref": "#/definitions/source/properties/exclude"
+                            },
+                            "include": {
+                                "$ref": "#/definitions/source/properties/include"
+                            },
+                            "excludeorgs": {
+                                "$ref": "#/definitions/source/properties/excludeorgs"
+                            },
+                            "includeorgs": {
+                                "$ref": "#/definitions/source/properties/includeorgs"
+                            },
+                            "wiki": {
+                                "$ref": "#/definitions/source/properties/wiki"
+                            },
+                            "issues": {
+                                "$ref": "#/definitions/source/properties/issues"
+                            },
+                            "filter": {
+                                "type": "object",
+                                "properties": {
+                                    "lastactivity": {
+                                        "$ref": "#/definitions/filter/properties/lastactivity"
+                                    },
+                                    "excludeforks": {
+                                        "$ref": "#/definitions/filter/properties/excludeforks"
+                                    }
+                                },
+                                "additionalProperties": false
+                            }
+                        },
+                        "required": [
+                            "url"
+                        ],
+                        "additionalProperties": false
+                    }
+                },
                 "any": {
                     "type": "array",
                     "items": {
@@ -849,6 +909,60 @@
                         "additionalProperties": false
                     }
                 },
+                "frg": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "token": {
+                                "$ref": "#/definitions/destination/properties/token"
+                            },
+                            "token_file": {
+                                "$ref": "#/definitions/destination/properties/token_file"
+                            },
+                            "url": {
+                                "$ref": "#/definitions/destination/properties/url"
+                            },
+                            "user": {
+                                "$ref": "#/definitions/destination/properties/user"
+                            },
+                            "organization": {
+                                "$ref": "#/definitions/destination/properties/organization"
+                            },
+                            "createorg": {
+                                "$ref": "#/definitions/destination/properties/createorg"
+                            },
+                            "lfs": {
+                                "$ref": "#/definitions/destination/properties/lfs"
+                            },
+                            "ssh": {
+                                "$ref": "#/definitions/destination/properties/ssh"
+                            },
+                            "sshkey": {
+                                "$ref": "#/definitions/destination/properties/sshkey"
+                            },
+                            "force": {
+                                "$ref": "#/definitions/destination/properties/force"
+                            },
+                            "mirror": {
+                                "$ref": "#/definitions/mirror"
+                            },
+                            "visibility": {
+                                "type": "object",
+                                "properties": {
+                                    "repositories": {
+                                        "$ref": "#/definitions/visibility/properties/repositories"
+                                    }
+                                },
+                                "additionalProperties": false
+                            }
+                        },
+                        "required": [
+                            "url"
+                        ],
+                        "additionalProperties": false
+                    }
+                },
                 "azureblob": {
                     "type": "array",
                     "items": {
@@ -1128,6 +1242,11 @@
                     "$id": "#/definitions/destination/properties/organization",
                     "type": "string",
                     "description": "The organization to backup the repositories to"
+                },
+                "ssh": {
+                    "$id": "#/definitions/destination/properties/ssh",
+                    "type": "boolean",
+                    "description": "Use ssh instead of https to push the repositories"
                 },
                 "sshkey": {
                     "$id": "#/definitions/destination/properties/sshkey",
