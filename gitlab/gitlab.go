@@ -158,7 +158,7 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 		}
 		if len(users) == 0 {
 			sub.Error().Msgf("couldn't find user %s", repo.User)
-			break
+			continue
 		}
 
 		opt.PerPage = 50
@@ -211,7 +211,11 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 		includeorgs := types.GetMap(repo.IncludeOrgs)
 		exclude := types.GetMap(repo.Exclude)
 		excludeorgs := types.GetMap(repo.ExcludeOrgs)
-		languages := types.GetMap(repo.Filter.Languages)
+		lowerLanguages := make([]string, len(repo.Filter.Languages))
+		for i, lang := range repo.Filter.Languages {
+			lowerLanguages[i] = strings.ToLower(lang)
+		}
+		languages := types.GetMap(lowerLanguages)
 
 		for _, org := range repo.IncludeOrgs {
 			group, _, err := client.Groups.GetGroup(org, &gitlab.GetGroupOptions{})
@@ -305,6 +309,7 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 					continue
 				}
 				if include[r.Name] {
+					inSlice[r.PathWithNamespace] = true
 					if r.RepositoryAccessLevel != gitlab.DisabledAccessControl {
 						repos = append(repos, types.Repo{
 							Name:        r.Path,
@@ -341,6 +346,9 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 					continue
 				}
 				if len(include) == 0 {
+					if len(includeorgs) > 0 && r.Namespace != nil && r.Namespace.Kind == "group" && !includeorgs[r.Namespace.FullPath] {
+						continue
+					}
 					if r.RepositoryAccessLevel != gitlab.DisabledAccessControl {
 						repos = append(repos, types.Repo{
 							Name:        r.Path,
@@ -475,6 +483,7 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 							continue
 						}
 						if include[r.Name] {
+							inSlice[r.PathWithNamespace] = true
 							if r.RepositoryAccessLevel != gitlab.DisabledAccessControl {
 								repos = append(repos, types.Repo{
 									Name:        r.Path,
@@ -628,6 +637,9 @@ func GetOrCreate(destination types.GenRepo, repo types.Repo) (string, error) {
 	fullPath := fmt.Sprintf("%s/%s", targetNamespace, repo.Name)
 	existingProject, _, err := client.Projects.GetProject(fullPath, &gitlab.GetProjectOptions{})
 	if err == nil && existingProject != nil {
+		if destination.SSH {
+			return existingProject.SSHURLToRepo, nil
+		}
 		return existingProject.HTTPURLToRepo, nil
 	}
 
@@ -652,6 +664,10 @@ func GetOrCreate(destination types.GenRepo, repo types.Repo) (string, error) {
 	r, _, err := client.Projects.CreateProject(&opts)
 	if err != nil {
 		return "", err
+	}
+
+	if destination.SSH {
+		return r.SSHURLToRepo, nil
 	}
 
 	return r.HTTPURLToRepo, nil

@@ -47,7 +47,11 @@ func UploadDirToWebDAV(directory string, repo types.WebDAVRepo) error {
 		if info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 			return nil
 		}
-		rel := filepath.ToSlash(p[len(directory)+1:])
+		relPath, err := filepath.Rel(directory, p)
+		if err != nil {
+			return err
+		}
+		rel := filepath.ToSlash(relPath)
 		remote := path.Join(repo.Path, rel)
 
 		f, err := os.Open(p)
@@ -133,7 +137,7 @@ func (r *retryRoundTripper) RoundTrip(req *http.Request) (*http.Response, error)
 	backoff := 500 * time.Millisecond
 
 	resp, err := r.base.RoundTrip(req)
-	for attempt := 1; shouldRetry(resp, err) && attempt < maxAttempts; attempt++ {
+	for attempt := 1; canRetryBody(req) && shouldRetry(resp, err) && attempt < maxAttempts; attempt++ {
 		// Drain and close the failed response so its connection can be reused.
 		if resp != nil {
 			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 512))
@@ -166,13 +170,17 @@ func (r *retryRoundTripper) RoundTrip(req *http.Request) (*http.Response, error)
 		case <-timer.C:
 		case <-req.Context().Done():
 			timer.Stop()
-			return resp, req.Context().Err()
+			return nil, req.Context().Err()
 		}
 		backoff *= 2
 
 		resp, err = r.base.RoundTrip(req)
 	}
 	return resp, err
+}
+
+func canRetryBody(req *http.Request) bool {
+	return req.Body == nil || req.Body == http.NoBody || req.GetBody != nil
 }
 
 func shouldRetry(resp *http.Response, err error) bool {

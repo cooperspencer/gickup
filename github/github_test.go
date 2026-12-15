@@ -258,3 +258,45 @@ type roundTripperFunc func(*http.Request) (*http.Response, error)
 func (f roundTripperFunc) RoundTrip(r *http.Request) (*http.Response, error) {
 	return f(r)
 }
+
+//nolint:paralleltest // Replaces http.DefaultTransport and mutates package-level sub logger.
+func TestGetOrCreateUserDefaultsPrivateAndReturnsSSH(t *testing.T) {
+	var createdPayload map[string]any
+	oldTransport := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = oldTransport })
+	http.DefaultTransport = roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+		w := httptest.NewRecorder()
+		w.Header().Set("Content-Type", "application/json")
+		switch r.Method + " " + r.URL.Path {
+		case "GET /user":
+			_, _ = w.WriteString(`{"login":"alice"}`)
+		case "GET /repos/alice/demo":
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.WriteString(`{"message":"Not Found"}`)
+		case "POST /user/repos":
+			if err := json.NewDecoder(r.Body).Decode(&createdPayload); err != nil {
+				t.Errorf("decode create body: %v", err)
+			}
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.WriteString(`{"clone_url":"https://github.com/alice/demo.git","ssh_url":"git@github.com:alice/demo.git"}`)
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+		return w.Result(), nil
+	})
+
+	url, _, err := GetOrCreate(types.GenRepo{Token: "tok", SSH: true}, types.Repo{Name: "demo"})
+	if err != nil {
+		t.Fatalf("GetOrCreate() error = %v", err)
+	}
+	if url != "git@github.com:alice/demo.git" {
+		t.Fatalf("GetOrCreate(SSH) = %q, want git@github.com:alice/demo.git", url)
+	}
+	if got := createdPayload["visibility"]; got != "private" {
+		t.Fatalf("created visibility = %v, want private", got)
+	}
+	if got := createdPayload["private"]; got != true {
+		t.Fatalf("created private = %v, want true", got)
+	}
+}

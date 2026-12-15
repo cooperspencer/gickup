@@ -1,9 +1,17 @@
 package main
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/cooperspencer/gickup/types"
+	"github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5/plumbing/object"
 )
 
 func TestTildeReplacement_NoAction(t *testing.T) {
@@ -367,5 +375,108 @@ func TestReadConfigFileWithErrHandlesEmptyAndInvalidFiles(t *testing.T) {
 
 	if _, err := readConfigFileWithErr(t.TempDir() + "/does-not-exist.yml"); err == nil {
 		t.Fatal("expected error for missing config file")
+	}
+}
+
+//nolint:paralleltest // Calls runBackup and backup which touch process-level state.
+func TestRunBackupDoesNotMutatePushConfigEnvVarNames(t *testing.T) {
+	t.Setenv("TEST_GICKUP_NTFY_TOKEN", "resolved-secret-token")
+
+	var gotAuth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	conf := &types.Conf{
+		Metrics: types.Metrics{
+			PushConfigs: types.PushConfigs{
+				Ntfy: []*types.PushConfig{{
+					Url:   srv.URL,
+					Token: "TEST_GICKUP_NTFY_TOKEN",
+				}},
+			},
+		},
+	}
+
+	runBackup(conf, 0)
+
+	if gotAuth != "Bearer resolved-secret-token" {
+		t.Fatalf("ntfy Authorization = %q, want Bearer resolved-secret-token", gotAuth)
+	}
+	if conf.Metrics.PushConfigs.Ntfy[0].Token != "TEST_GICKUP_NTFY_TOKEN" {
+		t.Fatalf("PushConfig.Token was mutated to %q, want original env var name", conf.Metrics.PushConfigs.Ntfy[0].Token)
+	}
+}
+
+//nolint:paralleltest // Calls backup which writes to global metrics.
+func TestBackupDoesNotMutateRepoNameAcrossMultipleWebDAVDestinations(t *testing.T) {
+	sourceDir := t.TempDir()
+	repo, err := git.PlainInit(sourceDir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sourceDir, "README.md"), []byte("hi\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wt, err := repo.Worktree()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := wt.Add("README.md"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := wt.Commit("init", &git.CommitOptions{
+		Author: &object.Signature{Name: "t", Email: "t@example.com", When: time.Now()},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var uploadedPaths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut || r.Method == "MKCOL" {
+			if r.Method == http.MethodPut {
+				uploadedPaths = append(uploadedPaths, r.URL.Path)
+			}
+			w.WriteHeader(http.StatusCreated)
+			return
+		}
+		if r.Method == "PROPFIND" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	backup([]types.Repo{{
+		Name:   "demo",
+		URL:    sourceDir,
+		Owner:  "alice",
+		Hoster: "example.com",
+	}}, &types.Conf{
+		Destination: types.Destination{
+			WebDAV: []types.WebDAVRepo{
+				{Url: srv.URL, Path: "dest1", Structured: true, DateCreateDir: true},
+				{Url: srv.URL, Path: "dest2", Structured: true, DateCreateDir: true},
+			},
+		},
+	})
+
+	foundDest1, foundDest2 := false, false
+	for _, p := range uploadedPaths {
+		if strings.Contains(p, "example.com/alice/example.com/alice") {
+			t.Fatalf("repo name was double-prefixed across destinations: %s", p)
+		}
+		if strings.HasPrefix(p, "/dest1/") && strings.Contains(p, "/example.com/alice/demo/") {
+			foundDest1 = true
+		}
+		if strings.HasPrefix(p, "/dest2/") && strings.Contains(p, "/example.com/alice/demo/") {
+			foundDest2 = true
+		}
+	}
+	if !foundDest1 || !foundDest2 {
+		t.Fatalf("expected uploads to both dest1 and dest2 with clean structured paths, got %v", uploadedPaths)
 	}
 }

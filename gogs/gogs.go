@@ -86,12 +86,16 @@ func Backup(r types.Repo, d types.GenRepo, dry bool) bool {
 		}
 
 		if r.Token == "" {
+			authUser := r.Origin.Username
+			if authUser == "" {
+				authUser = r.Origin.User
+			}
 			opts = gogs.MigrateRepoOption{
 				RepoName:     r.Name,
 				UID:          int(user.ID),
 				Mirror:       true,
 				CloneAddr:    r.URL,
-				AuthUsername: r.Origin.User,
+				AuthUsername: authUser,
 				AuthPassword: r.Origin.Password,
 				Private:      repovisibility,
 				Description:  r.Description,
@@ -173,7 +177,39 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 		exclude := types.GetMap(repo.Exclude)
 		excludeorgs := types.GetMap(repo.ExcludeOrgs)
 
+		var orgs []*gogs.Organization
+		if repo.User == "" {
+			orgs, err = client.ListMyOrgs()
+		} else {
+			orgs, err = client.ListUserOrgs(repo.User)
+		}
+		if err != nil {
+			sub.Error().
+				Msg(err.Error())
+		}
+
+		orgNames := map[string]bool{}
+		for _, org := range orgs {
+			orgNames[org.UserName] = true
+		}
+
+		seen := map[string]bool{}
 		for _, r := range gogsrepos {
+			repoKey := r.Owner.UserName + "/" + r.Name
+			if seen[repoKey] {
+				continue
+			}
+			// ListMyRepos in Gogs also returns org repositories; apply org filters to them.
+			if orgNames[r.Owner.UserName] {
+				if excludeorgs[r.Owner.UserName] {
+					continue
+				}
+				if len(includeorgs) > 0 && !includeorgs[r.Owner.UserName] {
+					continue
+				}
+			}
+			seen[repoKey] = true
+
 			sub.Debug().Msg(r.HTMLURL)
 			if repo.Filter.ExcludeForks {
 				if r.Fork {
@@ -254,18 +290,6 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 			}
 		}
 
-		var orgs []*gogs.Organization
-
-		if repo.User == "" {
-			orgs, err = client.ListMyOrgs()
-		} else {
-			orgs, err = client.ListUserOrgs(repo.User)
-		}
-		if err != nil {
-			sub.Error().
-				Msg(err.Error())
-		}
-
 		orgrepos := []*gogs.Repository{}
 		for _, org := range orgs {
 			if excludeorgs[org.UserName] {
@@ -283,6 +307,11 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 			orgrepos = append(orgrepos, o...)
 		}
 		for _, r := range orgrepos {
+			repoKey := r.Owner.UserName + "/" + r.Name
+			if seen[repoKey] {
+				continue
+			}
+			seen[repoKey] = true
 			if repo.Filter.ExcludeForks {
 				if r.Fork {
 					continue
@@ -456,6 +485,10 @@ func GetOrCreate(destination types.GenRepo, repo types.Repo) (string, error) {
 				return "", err
 			}
 		}
+	}
+
+	if destination.SSH {
+		return r.SSHURL, nil
 	}
 
 	return r.CloneURL, nil

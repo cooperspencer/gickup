@@ -12,7 +12,10 @@ import (
 	"gopkg.in/natefinch/lumberjack.v2"
 )
 
-var exitcode int32
+var (
+	exitcode   int32
+	errorCount uint64
+)
 
 // NewRollingFile TODO.
 func NewRollingFile(config types.FileLogging) io.Writer {
@@ -37,9 +40,21 @@ func NewRollingFile(config types.FileLogging) io.Writer {
 
 // CreateLogger create an instance of Logger.
 func CreateLogger(conf types.Logging) zerolog.Logger {
+	return CreateLoggerWithOptions(conf, zerolog.GlobalLevel(), false)
+}
+
+// CreateLoggerWithOptions creates a Logger with explicit stderr filtering so
+// --quiet and --silent only affect stderr while preserving file logging and ErrorHook.
+func CreateLoggerWithOptions(conf types.Logging, stderrLevel zerolog.Level, silent bool) zerolog.Logger {
 	var writers []io.Writer
 
-	writers = append(writers, zerolog.ConsoleWriter{Out: os.Stderr, TimeFormat: conf.Timeformat})
+	if !silent {
+		console := zerolog.ConsoleWriter{Out: os.Stderr, TimeFormat: conf.Timeformat}
+		writers = append(writers, &zerolog.FilteredLevelWriter{
+			Writer: zerolog.LevelWriterAdapter{Writer: console},
+			Level:  stderrLevel,
+		})
+	}
 
 	if conf.FileLogging.File != "" {
 		if rf := NewRollingFile(conf.FileLogging); rf != nil {
@@ -47,9 +62,17 @@ func CreateLogger(conf types.Logging) zerolog.Logger {
 		}
 	}
 
-	mw := io.MultiWriter(writers...)
+	var out io.Writer
+	switch len(writers) {
+	case 0:
+		out = io.Discard
+	case 1:
+		out = writers[0]
+	default:
+		out = zerolog.MultiLevelWriter(writers...)
+	}
 
-	logger := zerolog.New(mw).With().Timestamp().Logger()
+	logger := zerolog.New(out).With().Timestamp().Logger()
 
 	// Attach the error hook to the main logger
 	return logger.Hook(&ErrorHook{})
@@ -77,13 +100,20 @@ func GetExitCode() int32 {
 	return atomic.LoadInt32(&exitcode)
 }
 
+// GetErrorCount returns the total number of error-level log events observed.
+func GetErrorCount() uint64 {
+	return atomic.LoadUint64(&errorCount)
+}
+
 // ResetExitCode clears the recorded error state. Only meant for tests.
 func ResetExitCode() {
 	atomic.StoreInt32(&exitcode, 0)
+	atomic.StoreUint64(&errorCount, 0)
 }
 
 func (h *ErrorHook) Run(_ *zerolog.Event, level zerolog.Level, _ string) {
 	if level == zerolog.ErrorLevel {
 		atomic.StoreInt32(&exitcode, 1)
+		atomic.AddUint64(&errorCount, 1)
 	}
 }

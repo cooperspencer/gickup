@@ -123,12 +123,16 @@ func Backup(r types.Repo, d types.GenRepo, dry bool) bool {
 		}
 
 		if r.Token == "" {
+			authUser := r.Origin.Username
+			if authUser == "" {
+				authUser = r.Origin.User
+			}
 			opts = gitea.MigrateRepoOption{
 				RepoName:       r.Name,
 				RepoOwner:      user.UserName,
 				Mirror:         true,
 				CloneAddr:      r.URL,
-				AuthUsername:   r.Origin.User,
+				AuthUsername:   authUser,
 				AuthPassword:   r.Origin.Password,
 				Wiki:           r.Origin.Wiki,
 				Private:        repovisibility,
@@ -174,8 +178,8 @@ func Backup(r types.Repo, d types.GenRepo, dry bool) bool {
 			sub.Error().
 				Err(err).
 				Msgf("Couldn't update %s", types.Red(r.Name))
+			return false
 		}
-		return false
 	}
 
 	if repo.Mirror {
@@ -342,7 +346,7 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 					Issues:      GetIssues(r, client, repo),
 					NoTokenUser: true,
 				})
-				if r.HasWiki && repo.Wiki && types.StatRemote(r.CloneURL, r.SSHURL, repo) {
+				if r.HasWiki && repo.Wiki && types.StatRemoteWithToken(r.CloneURL, r.SSHURL, token, repo) {
 					repos = append(repos, types.Repo{
 						Name:        r.Name + ".wiki",
 						URL:         types.DotGitRx.ReplaceAllString(r.CloneURL, ".wiki.git"),
@@ -374,7 +378,7 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 					Issues:      GetIssues(r, client, repo),
 					NoTokenUser: true,
 				})
-				if r.HasWiki && repo.Wiki && types.StatRemote(r.CloneURL, r.SSHURL, repo) {
+				if r.HasWiki && repo.Wiki && types.StatRemoteWithToken(r.CloneURL, r.SSHURL, token, repo) {
 					repos = append(repos, types.Repo{
 						Name:        r.Name + ".wiki",
 						URL:         types.DotGitRx.ReplaceAllString(r.CloneURL, ".wiki.git"),
@@ -482,7 +486,7 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 					Issues:      GetIssues(r, client, repo),
 					NoTokenUser: true,
 				})
-				if r.HasWiki && repo.Wiki && types.StatRemote(r.CloneURL, r.SSHURL, repo) {
+				if r.HasWiki && repo.Wiki && types.StatRemoteWithToken(r.CloneURL, r.SSHURL, token, repo) {
 					repos = append(repos, types.Repo{
 						Name:        r.Name + ".wiki",
 						URL:         types.DotGitRx.ReplaceAllString(r.CloneURL, ".wiki.git"),
@@ -514,7 +518,7 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 					Issues:      GetIssues(r, client, repo),
 					NoTokenUser: true,
 				})
-				if r.HasWiki && repo.Wiki && types.StatRemote(r.CloneURL, r.SSHURL, repo) {
+				if r.HasWiki && repo.Wiki && types.StatRemoteWithToken(r.CloneURL, r.SSHURL, token, repo) {
 					repos = append(repos, types.Repo{
 						Name:        r.Name + ".wiki",
 						URL:         types.DotGitRx.ReplaceAllString(r.CloneURL, ".wiki.git"),
@@ -648,6 +652,10 @@ func GetOrCreate(destination types.GenRepo, repo types.Repo) (string, error) {
 				return "", err
 			}
 		}
+	}
+
+	if destination.SSH {
+		return r.SSHURL, nil
 	}
 
 	return r.CloneURL, nil

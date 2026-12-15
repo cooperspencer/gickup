@@ -7,9 +7,15 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/cooperspencer/gickup/types"
 )
 
 // fakeNetError is a minimal net.Error for table tests.
@@ -84,5 +90,61 @@ func TestRetryAbortsOnContextCancel(t *testing.T) {
 	}
 	if elapsed > 400*time.Millisecond {
 		t.Fatalf("retry did not abort on cancel: %v (backoff base is 500ms)", elapsed)
+	}
+}
+
+func TestRetryDoesNotRetryNonRewindableBody(t *testing.T) {
+	t.Parallel()
+
+	var attempts atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		attempts.Add(1)
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+
+	// io.NopCloser hides the underlying reader so req.GetBody is nil (just like *os.File).
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPut, srv.URL, io.NopCloser(strings.NewReader("payload")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.GetBody = nil
+
+	resp, err := (&retryRoundTripper{base: http.DefaultTransport}).RoundTrip(req)
+	if err != nil {
+		t.Fatalf("unexpected transport error: %v", err)
+	}
+	defer resp.Body.Close()
+
+	if got := attempts.Load(); got != 1 {
+		t.Fatalf("attempts = %d, want 1 (must not retry consumed non-rewindable body)", got)
+	}
+}
+
+//nolint:paralleltest // UploadDirToWebDAV mutates package-level sub logger.
+func TestUploadDirToWebDAVHandlesTrailingSlash(t *testing.T) {
+	var uploaded []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut || r.Method == "MKCOL" {
+			if r.Method == http.MethodPut {
+				uploaded = append(uploaded, r.URL.Path)
+			}
+			w.WriteHeader(http.StatusCreated)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "HEAD"), []byte("ref: refs/heads/main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := UploadDirToWebDAV(dir+string(os.PathSeparator), types.WebDAVRepo{Url: srv.URL, Path: "backups"}); err != nil {
+		t.Fatalf("UploadDirToWebDAV() error = %v", err)
+	}
+	if len(uploaded) != 1 || uploaded[0] != "/backups/HEAD" {
+		t.Fatalf("uploaded paths = %v, want [/backups/HEAD]", uploaded)
 	}
 }

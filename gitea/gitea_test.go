@@ -201,3 +201,72 @@ func TestBackupAndGetOrCreateCreateOrgWithoutPanic(t *testing.T) {
 		t.Fatalf("GetOrCreate() url = %q, want %q", cloneURL, server.URL+"/new-org/demo.git")
 	}
 }
+
+//nolint:paralleltest // Backup and GetOrCreate mutate package-level logger.
+func TestBackupUpdatesMirrorIntervalAndReturnsTrueAndGetOrCreateSSH(t *testing.T) {
+	patched := false
+	synced := false
+
+	var server *httptest.Server
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/version":
+			if err := json.NewEncoder(w).Encode(map[string]string{"version": "1.22.0"}); err != nil {
+				t.Errorf("encode version: %v", err)
+			}
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/user":
+			if err := json.NewEncoder(w).Encode(map[string]any{"id": 1, "login": "alice"}); err != nil {
+				t.Errorf("encode self: %v", err)
+			}
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/repos/alice/demo":
+			if err := json.NewEncoder(w).Encode(map[string]any{
+				"id":              10,
+				"name":            "demo",
+				"mirror":          true,
+				"mirror_interval": "8h0m0s",
+				"clone_url":       server.URL + "/alice/demo.git",
+				"ssh_url":         "git@example.com:alice/demo.git",
+			}); err != nil {
+				t.Errorf("encode repo: %v", err)
+			}
+		case r.Method == http.MethodPatch && r.URL.Path == "/api/v1/repos/alice/demo":
+			patched = true
+			if err := json.NewEncoder(w).Encode(map[string]any{"id": 10, "name": "demo", "mirror": true, "mirror_interval": "4h0m0s"}); err != nil {
+				t.Errorf("encode patch: %v", err)
+			}
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/repos/alice/demo/mirror-sync":
+			synced = true
+			w.WriteHeader(http.StatusOK)
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	dest := types.GenRepo{
+		URL:   server.URL,
+		Token: "tok",
+		Mirror: types.Mirror{
+			MirrorInterval: "4h0m0s",
+		},
+	}
+	repo := types.Repo{Name: "demo", URL: "https://example.com/alice/demo.git", Owner: "alice"}
+
+	if ok := Backup(repo, dest, false); !ok {
+		t.Fatal("Backup() returned false after updating MirrorInterval, want true")
+	}
+	if !patched || !synced {
+		t.Fatalf("patched=%v synced=%v, want both true", patched, synced)
+	}
+
+	dest.SSH = true
+	sshURL, err := GetOrCreate(dest, repo)
+	if err != nil {
+		t.Fatalf("GetOrCreate(SSH) error = %v", err)
+	}
+	if sshURL != "git@example.com:alice/demo.git" {
+		t.Fatalf("GetOrCreate(SSH) = %q, want git@example.com:alice/demo.git", sshURL)
+	}
+}

@@ -458,3 +458,17 @@ func TestLocallyDryRunPrunesNothing(t *testing.T) {
 		}
 	}
 }
+
+//nolint:paralleltest // Mutates globals.
+func TestLocallyDryRunWithMissingDestinationDirSucceeds(t *testing.T) {
+	l := testLocal(t, false)
+	l.Path = filepath.Join(t.TempDir(), "does-not-exist-yet")
+	buf := captureLogs(t)
+
+	if !Locally(testRepo("https://example.com/owner/repo.git"), l, true) {
+		t.Fatalf("Locally(dry=true) = false for missing destination dir, want true, logs:\n%s", buf)
+	}
+	if _, err := os.Stat(l.Path); !os.IsNotExist(err) {
+		t.Fatalf("dry run should not create destination dir, err=%v", err)
+	}
+}

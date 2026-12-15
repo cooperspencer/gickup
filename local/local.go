@@ -72,6 +72,7 @@ func Locally(repo types.Repo, l types.Local, dry bool) bool {
 		if err != nil {
 			sub.Error().
 				Msg(err.Error())
+			return false
 		}
 		gitc = g
 	}
@@ -90,15 +91,19 @@ func Locally(repo types.Repo, l types.Local, dry bool) bool {
 	}
 
 	_, err := os.Stat(l.Path)
-	if os.IsNotExist(err) && !dry {
-		if err = os.MkdirAll(l.Path, 0o777); err != nil {
-			sub.Error().
-				Msg(err.Error())
+	if os.IsNotExist(err) {
+		if dry {
+			err = nil
+		} else {
+			if err = os.MkdirAll(l.Path, 0o777); err != nil {
+				sub.Error().
+					Msg(err.Error())
 
-			return false
+				return false
+			}
+
+			_, err = os.Stat(l.Path)
 		}
-
-		_, err = os.Stat(l.Path)
 	}
 
 	if err != nil {
@@ -195,7 +200,7 @@ func Locally(repo types.Repo, l types.Local, dry bool) bool {
 					}
 				*/
 
-				sub.Warn().Err(err).
+				sub.Warn().Str("repo", repo.Name).Err(err).
 					Msgf("retry %s from %s", types.Red(x), types.Red(tries))
 
 				time.Sleep(retryDelay)
@@ -604,15 +609,46 @@ func TempCloneBare(repo types.Repo, tempdir string) (*git.Repository, error) {
 }
 
 func tempCloneBase(repo types.Repo, tempdir string, isBare bool) (*git.Repository, error) {
+	cloneURL := repo.URL
 	var auth transport.AuthMethod
-	if repo.Token != "" {
+	var cmdAuth *gitcmd.Auth
+
+	switch {
+	case repo.Origin.SSH:
+		cloneURL = repo.SSHURL
+		if repo.Origin.SSHKey == "" {
+			home := os.Getenv("HOME")
+			repo.Origin.SSHKey = path.Join(home, ".ssh", "id_rsa")
+		}
+		site := types.Site{}
+		if err := site.GetValues(cloneURL); err != nil {
+			return nil, fmt.Errorf("ssh %s: %w", cloneURL, err)
+		}
+		sshKey, err := goph.Key(repo.Origin.SSHKey, "")
+		if err != nil {
+			return nil, fmt.Errorf("ssh %s: %w", cloneURL, err)
+		}
+		if err := testSSHConnection(site, sshKey); err != nil {
+			return nil, fmt.Errorf("ssh %s: %w", cloneURL, err)
+		}
+		auth, err = ssh.NewPublicKeysFromFile("git", repo.Origin.SSHKey, "")
+		if err != nil {
+			return nil, fmt.Errorf("ssh %s: %w", cloneURL, err)
+		}
+		cmdAuth = &gitcmd.Auth{SSHKey: repo.Origin.SSHKey}
+	case repo.Token != "":
 		auth = tokenAuth(repo)
-	} else if repo.Origin.Username != "" && repo.Origin.Password != "" {
+		cmdAuth = toGitCmdAuth(auth)
+	case repo.Origin.Username != "" && repo.Origin.Password != "":
 		auth = &http.BasicAuth{
 			Username: repo.Origin.Username,
 			Password: repo.Origin.Password,
 		}
+		cmdAuth = toGitCmdAuth(auth)
 	}
+
+	logSub := logger.CreateSubLogger("stage", "tempclone", "url", cloneURL)
+
 	if repo.Origin.LFS {
 		g, err := gitcmd.New()
 		if err != nil {
@@ -620,7 +656,7 @@ func tempCloneBase(repo types.Repo, tempdir string, isBare bool) (*git.Repositor
 		}
 		gitc = g
 
-		err = gitc.Clone(repo.URL, tempdir, isBare, false, toGitCmdAuth(auth))
+		err = gitc.Clone(cloneURL, tempdir, isBare, false, cmdAuth)
 		if err != nil {
 			return nil, err
 		}
@@ -643,10 +679,10 @@ func tempCloneBase(repo types.Repo, tempdir string, isBare bool) (*git.Repositor
 		// by other branches/tags or older commits are missing locally,
 		// which makes the later `git push --all` fail with
 		// "missing or corrupt local objects".
-		sub.Info().
+		logSub.Info().
 			Msgf("fetching lfs files for %s", types.Green(repo.Name))
 
-		if lfsErr := gitc.LFSFetch(tempdir, toGitCmdAuth(auth)); lfsErr != nil {
+		if lfsErr := gitc.LFSFetch(tempdir, cmdAuth); lfsErr != nil {
 			return r, lfsErr
 		}
 
@@ -684,7 +720,7 @@ func tempCloneBase(repo types.Repo, tempdir string, isBare bool) (*git.Repositor
 			return nil, err
 		}
 
-		err = gitc.MirrorPull(tempdir, toGitCmdAuth(auth))
+		err = gitc.MirrorPull(tempdir, cmdAuth)
 		if err != nil {
 			return nil, err
 		}
@@ -692,7 +728,7 @@ func tempCloneBase(repo types.Repo, tempdir string, isBare bool) (*git.Repositor
 		return r, err
 	}
 	r, err := git.PlainClone(tempdir, isBare, &git.CloneOptions{
-		URL:          repo.URL,
+		URL:          cloneURL,
 		Auth:         auth,
 		SingleBranch: false,
 	})
@@ -724,26 +760,22 @@ func CreateRemotePush(repo *git.Repository, destination types.GenRepo, url, toke
 
 		err := site.GetValues(url)
 		if err != nil {
-			return err
+			return fmt.Errorf("ssh %s: %w", url, err)
 		}
 
 		sshAuth, err := goph.Key(destination.SSHKey, "")
 		if err != nil {
-			return err
+			return fmt.Errorf("ssh %s: %w", url, err)
 		}
 
 		err = testSSHConnection(site, sshAuth)
 		if err != nil {
-			return err
-		}
-		if destination.SSHKey == "" {
-			home := os.Getenv("HOME")
-			destination.SSHKey = path.Join(home, ".ssh", "id_rsa")
+			return fmt.Errorf("ssh %s: %w", url, err)
 		}
 
 		auth, err = ssh.NewPublicKeysFromFile("git", destination.SSHKey, "")
 		if err != nil {
-			return err
+			return fmt.Errorf("ssh %s: %w", url, err)
 		}
 	} else {
 		auth = &http.BasicAuth{
@@ -770,7 +802,7 @@ func CreateRemotePush(repo *git.Repository, destination types.GenRepo, url, toke
 				return err
 			}
 
-			err = gitc.SSHPush(worktree.Filesystem.Root(), remote, destination.SSHKey)
+			err = gitc.SSHPushWithOptions(worktree.Filesystem.Root(), remote, destination.SSHKey, destination.Force)
 			if err != nil {
 				return err
 			}
@@ -780,7 +812,7 @@ func CreateRemotePush(repo *git.Repository, destination types.GenRepo, url, toke
 				return err
 			}
 
-			err = gitc.Push(worktree.Filesystem.Root(), remote, toGitCmdAuth(auth))
+			err = gitc.PushWithOptions(worktree.Filesystem.Root(), remote, destination.Force, toGitCmdAuth(auth))
 			if err != nil {
 				return err
 			}

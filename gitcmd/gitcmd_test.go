@@ -364,3 +364,48 @@ func TestGitCmd_LocalCommandsHaveNoAuth(t *testing.T) {
 		t.Errorf("remoteCmd.Env = %v, want nil", remoteCmd.Env)
 	}
 }
+
+func TestAuthEnvQuotesSSHKey(t *testing.T) {
+	t.Parallel()
+
+	auth := &Auth{SSHKey: "/tmp/my keys/id's_rsa"}
+	env := auth.Env()
+	if len(env) != 1 {
+		t.Fatalf("env = %v, want 1 entry", env)
+	}
+	want := `GIT_SSH_COMMAND=ssh -i '/tmp/my keys/id'\''s_rsa'`
+	if env[0] != want {
+		t.Fatalf("env[0] = %q, want %q", env[0], want)
+	}
+}
+
+func TestPushWithOptionsForceAndTags(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("uses shell scripts")
+	}
+
+	dir := t.TempDir()
+	logFile := filepath.Join(dir, "args.log")
+	script := filepath.Join(dir, "git")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\necho \"$@\" >> '"+logFile+"'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	g := GitCmd{CMD: script}
+	if err := g.PushWithOptions(dir, "origin", true, nil); err != nil {
+		t.Fatalf("PushWithOptions() error = %v", err)
+	}
+
+	data, err := os.ReadFile(logFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("got %d git invocations (%v), want 2 (--all and --tags)", len(lines), lines)
+	}
+	if !strings.Contains(lines[0], "push --all --force origin") || !strings.Contains(lines[1], "push --tags --force origin") {
+		t.Fatalf("unexpected git push invocations: %v", lines)
+	}
+}

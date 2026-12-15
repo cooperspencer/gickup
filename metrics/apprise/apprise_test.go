@@ -66,3 +66,26 @@ func TestNotifyReturnsAPIError(t *testing.T) {
 		t.Fatal("expected apprise error")
 	}
 }
+
+func TestNotifyHandlesEmpty2xxAndNon2xxPlainText(t *testing.T) {
+	t.Parallel()
+
+	okServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer okServer.Close()
+
+	if err := Notify("Backup done", "ok", types.AppriseConfig{Url: okServer.URL}); err != nil {
+		t.Fatalf("Notify(204 empty) error = %v, want nil", err)
+	}
+
+	errServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte("internal error"))
+	}))
+	defer errServer.Close()
+
+	if err := Notify("Backup done", "fail", types.AppriseConfig{Url: errServer.URL}); err == nil {
+		t.Fatal("expected error for HTTP 500 plain-text response")
+	}
+}

@@ -65,7 +65,11 @@ func UploadDirToBlobStorage(directory string, blobstorage types.AzureBlob, azure
 		defer file.Close()
 
 		// Upload the file to blob storage
-		blobName := filepath.ToSlash(path[len(directory)+1:]) // Blob name in container
+		relPath, err := filepath.Rel(directory, path)
+		if err != nil {
+			return err
+		}
+		blobName := filepath.ToSlash(relPath) // Blob name in container
 
 		_, err = azureblobclient.UploadFile(context.Background(), blobstorage.Container, blobName, file, &azblob.UploadFileOptions{})
 		if err != nil {

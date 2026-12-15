@@ -173,7 +173,7 @@ func getv4(token, user, instanceURL string) []V4Repo {
 
 func addWiki(r github.Repository, repo types.GenRepo, token, hoster string) types.Repo {
 	if !(r.GetHasWiki() && repo.Wiki &&
-		types.StatRemote(r.GetCloneURL(), r.GetSSHURL(), repo)) {
+		types.StatRemoteWithToken(r.GetCloneURL(), r.GetSSHURL(), token, repo)) {
 		return types.Repo{}
 	}
 
@@ -236,7 +236,7 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 				continue
 			}
 
-			if repo.User == user.GetLogin() {
+			if repo.User == "" || repo.User == user.GetLogin() {
 				repo.User = ""
 				v4user = user.GetLogin()
 			}
@@ -337,7 +337,14 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 		}
 		languages := types.GetMap(repo.Filter.Languages)
 
+		seen := map[string]bool{}
 		for _, r := range githubrepos {
+			repoKey := strings.ToLower(r.GetOwner().GetLogin() + "/" + r.GetName())
+			if seen[repoKey] {
+				continue
+			}
+			seen[repoKey] = true
+
 			sub.Debug().Msg(r.GetCloneURL())
 			if repo.Filter.ExcludeForks {
 				if r.GetFork() {
@@ -350,20 +357,17 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 				}
 			}
 			if len(repo.Filter.Languages) > 0 {
-				if r.Language != nil {
-					if !languages[strings.ToLower(*r.Language)] {
-						continue
-					}
+				if r.Language == nil || !languages[strings.ToLower(*r.Language)] {
+					continue
 				}
 			}
 			if r.GetStargazersCount() < repo.Filter.Stars {
 				continue
 			}
-			if r.PushedAt == nil {
-				continue
-			}
-			if time.Since(r.PushedAt.Time) > repo.Filter.LastActivityDuration && repo.Filter.LastActivityDuration != 0 {
-				continue
+			if repo.Filter.LastActivityDuration != 0 {
+				if r.PushedAt == nil || time.Since(r.PushedAt.Time) > repo.Filter.LastActivityDuration {
+					continue
+				}
 			}
 
 			if exclude[r.GetName()] {
@@ -527,20 +531,24 @@ func GetOrCreate(destination types.GenRepo, repo types.Repo) (string, string, er
 		if !strings.Contains(err.Error(), "404 Not Found") {
 			return "", "", err
 		}
+		if destination.Visibility.Repositories == "" {
+			destination.Visibility.Repositories = "private"
+		}
 		if destination.Organization == "" {
 			r, _, err = client.Repositories.Create(context.TODO(), "", &github.Repository{Name: github.String(repo.Name), Private: github.Bool(destination.Visibility.Repositories == "private"), Visibility: github.String(destination.Visibility.Repositories), Owner: dest.User})
 			if err != nil {
 				return "", "", err
 			}
 		} else {
-			if destination.Visibility.Repositories == "" {
-				destination.Visibility.Repositories = "private"
-			}
 			r, _, err = client.Repositories.Create(context.TODO(), dest.Organization.GetLogin(), &github.Repository{Name: github.String(repo.Name), Private: github.Bool(destination.Visibility.Repositories == "private"), Visibility: github.String(destination.Visibility.Repositories), Organization: dest.Organization})
 			if err != nil {
 				return "", "", err
 			}
 		}
+	}
+
+	if destination.SSH {
+		return r.GetSSHURL(), token, nil
 	}
 
 	return r.GetCloneURL(), token, nil

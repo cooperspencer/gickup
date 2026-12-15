@@ -148,3 +148,63 @@ func TestBackupAndGetOrCreateCreateOrgWithoutPanic(t *testing.T) {
 		t.Fatalf("GetOrCreate() url = %q, want %q", cloneURL, server.URL+"/new-org/demo.git")
 	}
 }
+
+//nolint:paralleltest // Get and GetOrCreate mutate package-level logger.
+func TestGetDeduplicatesAndFiltersOrgReposFromListMyReposAndSSH(t *testing.T) {
+	var server *httptest.Server
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/user":
+			if err := json.NewEncoder(w).Encode(map[string]any{"id": 1, "username": "bob"}); err != nil {
+				t.Errorf("encode self: %v", err)
+			}
+		case "/api/v1/user/repos":
+			// Real Gogs returns org repos alongside personal repos here.
+			if err := json.NewEncoder(w).Encode([]map[string]any{
+				{"name": "personal", "clone_url": server.URL + "/bob/personal.git", "ssh_url": "git@ex:bob/personal.git", "owner": map[string]any{"username": "bob"}},
+				{"name": "wanted-repo", "clone_url": server.URL + "/org-a/wanted-repo.git", "ssh_url": "git@ex:org-a/wanted-repo.git", "owner": map[string]any{"username": "org-a"}},
+				{"name": "skipped-repo", "clone_url": server.URL + "/org-b/skipped-repo.git", "ssh_url": "git@ex:org-b/skipped-repo.git", "owner": map[string]any{"username": "org-b"}},
+			}); err != nil {
+				t.Errorf("encode user repos: %v", err)
+			}
+		case "/api/v1/user/orgs":
+			if err := json.NewEncoder(w).Encode([]map[string]any{
+				{"id": 10, "username": "org-a"},
+				{"id": 11, "username": "org-b"},
+			}); err != nil {
+				t.Errorf("encode orgs: %v", err)
+			}
+		case "/api/v1/orgs/org-a/repos":
+			if err := json.NewEncoder(w).Encode([]map[string]any{
+				{"name": "wanted-repo", "clone_url": server.URL + "/org-a/wanted-repo.git", "ssh_url": "git@ex:org-a/wanted-repo.git", "owner": map[string]any{"username": "org-a"}},
+			}); err != nil {
+				t.Errorf("encode org-a repos: %v", err)
+			}
+		case "/api/v1/repos/bob/personal":
+			if err := json.NewEncoder(w).Encode(map[string]any{"id": 1, "name": "personal", "clone_url": server.URL + "/bob/personal.git", "ssh_url": "git@ex:bob/personal.git"}); err != nil {
+				t.Errorf("encode repo: %v", err)
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	repos, _ := Get(&types.Conf{
+		Source: types.Source{
+			Gogs: []types.GenRepo{{URL: server.URL, Token: "tok", IncludeOrgs: []string{"org-a"}}},
+		},
+	})
+	if len(repos) != 2 {
+		t.Fatalf("got %d repos (%+v), want 2 (personal + single wanted-repo)", len(repos), repos)
+	}
+
+	sshURL, err := GetOrCreate(types.GenRepo{URL: server.URL, Token: "tok", SSH: true}, types.Repo{Name: "personal"})
+	if err != nil {
+		t.Fatalf("GetOrCreate(SSH) error = %v", err)
+	}
+	if sshURL != "git@ex:bob/personal.git" {
+		t.Fatalf("GetOrCreate(SSH) = %q, want git@ex:bob/personal.git", sshURL)
+	}
+}

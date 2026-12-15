@@ -15,6 +15,59 @@ import (
 
 var sub zerolog.Logger
 
+func listAllProjects(client *onedev.Client, query string) ([]onedev.Project, error) {
+	all := []onedev.Project{}
+	opts := onedev.ProjectQueryOptions{
+		Query:  query,
+		Offset: 0,
+		Count:  100,
+	}
+	for {
+		batch, _, err := client.GetProjects(&opts)
+		if err != nil {
+			return all, err
+		}
+		all = append(all, batch...)
+		if len(batch) < opts.Count {
+			break
+		}
+		opts.Offset += opts.Count
+	}
+	return all, nil
+}
+
+func isWithinLastActivity(client *onedev.Client, r onedev.Project, repo types.GenRepo) bool {
+	if repo.Filter.LastActivityDuration == 0 {
+		return true
+	}
+	defaultbranch, _, err := client.GetDefaultBranch(r.ID)
+	if err != nil {
+		sub.Warn().
+			Msgf("couldn't get default branch for %s", r.Name)
+		defaultbranch = "main"
+	}
+	if defaultbranch == "" {
+		return false
+	}
+	options := onedev.CommitQueryOptions{
+		Query:  fmt.Sprintf("branch(%s)", defaultbranch),
+		Fields: []string{onedev.Committer, onedev.Parents, onedev.Author, onedev.CommitDate, onedev.Body, onedev.FileChanges, onedev.LineChanges, onedev.Subject},
+	}
+	commits, _, err := client.GetCommits(r.ID, &options)
+	if err != nil {
+		sub.Error().
+			Msgf("can't get latest commit for %s", defaultbranch)
+		return false
+	}
+	if len(commits) > 0 {
+		lastactive := time.UnixMilli(commits[0].Author.When)
+		if time.Since(lastactive) > repo.Filter.LastActivityDuration {
+			return false
+		}
+	}
+	return true
+}
+
 func Get(conf *types.Conf) ([]types.Repo, bool) {
 	ran := false
 	repos := []types.Repo{}
@@ -34,26 +87,21 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 		exclude := types.GetMap(repo.Exclude)
 		excludeorgs := types.GetMap(repo.ExcludeOrgs)
 
-		if repo.Password == "" && repo.Token != "" {
-			repo.Password = repo.Token
+		token := repo.GetToken()
+		if repo.Password == "" && token != "" {
+			repo.Password = token
 		}
 
 		client := &onedev.Client{}
 
-		if repo.Token != "" || repo.TokenFile != "" {
-			client = onedev.NewClient(repo.URL, onedev.SetToken(repo.GetToken()))
+		if token != "" {
+			client = onedev.NewClient(repo.URL, onedev.SetToken(token))
 		} else {
 			if repo.Password != "" {
 				client = onedev.NewClient(repo.URL, onedev.SetBasicAuth(repo.Username, repo.Password))
 			} else {
 				client = onedev.NewClient(repo.URL)
 			}
-		}
-
-		query := onedev.ProjectQueryOptions{
-			Query:  "",
-			Offset: 0,
-			Count:  100,
 		}
 
 		user := onedev.User{}
@@ -63,7 +111,7 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 			if err != nil {
 				sub.Error().
 					Msg("can't find user")
-				break
+				continue
 			}
 			user = u
 			repo.User = user.Name
@@ -72,11 +120,12 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 		sub.Info().
 			Msgf("grabbing repositories from %s", repo.User)
 
+		projectQuery := ""
 		if repo.User != "" {
-			query.Query = fmt.Sprintf("owned by \"%s\"", repo.User)
+			projectQuery = fmt.Sprintf("owned by \"%s\"", repo.User)
 		}
 
-		userrepos, _, err := client.GetProjects(&query)
+		userrepos, err := listAllProjects(client, projectQuery)
 		if err != nil {
 			sub.Error().
 				Msg(err.Error())
@@ -105,35 +154,15 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 				}
 			}
 
-			defaultbranch, _, err := client.GetDefaultBranch(r.ID)
-			if err != nil {
-				sub.Warn().
-					Msgf("couldn't get default branch for %s", r.Name)
-				defaultbranch = "main"
-			}
-			if defaultbranch == "" {
+			if !isWithinLastActivity(client, r, repo) {
 				continue
-			}
-			options := onedev.CommitQueryOptions{Query: fmt.Sprintf("branch(%s)", defaultbranch), Fields: []string{onedev.Committer, onedev.Parents, onedev.Author, onedev.CommitDate, onedev.Body, onedev.FileChanges, onedev.LineChanges, onedev.Subject}}
-			commits, _, err := client.GetCommits(r.ID, &options)
-			if err != nil {
-				sub.Error().
-					Msgf("can't get latest commit for %s", defaultbranch)
-				continue
-			}
-
-			if len(commits) > 0 {
-				lastactive := time.UnixMicro(commits[0].Author.When)
-				if time.Since(lastactive) > repo.Filter.LastActivityDuration && repo.Filter.LastActivityDuration != 0 {
-					continue
-				}
 			}
 
 			repos = append(repos, types.Repo{
 				Name:        r.Name,
 				URL:         urls.HTTP,
 				SSHURL:      urls.SSH,
-				Token:       repo.Token,
+				Token:       token,
 				Origin:      repo,
 				Owner:       repo.User,
 				Hoster:      types.GetHost(repo.URL),
@@ -155,6 +184,7 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 				if err != nil {
 					sub.Error().
 						Msgf("couldn't get group with id %d", membership.GroupID)
+					continue
 				}
 				if !excludeorgs[group.Name] {
 					repo.IncludeOrgs = append(repo.IncludeOrgs, group.Name)
@@ -164,9 +194,7 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 
 		if len(repo.IncludeOrgs) > 0 {
 			for _, org := range repo.IncludeOrgs {
-				query.Query = fmt.Sprintf("children of \"%s\"", org)
-
-				orgrepos, _, err := client.GetProjects(&query)
+				orgrepos, err := listAllProjects(client, fmt.Sprintf("children of \"%s\"", org))
 				if err != nil {
 					sub.Error().
 						Msg(err.Error())
@@ -177,6 +205,15 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 						if r.ForkedFromID != 0 {
 							continue
 						}
+					}
+					if exclude[r.Name] {
+						continue
+					}
+					if len(repo.Include) > 0 && !include[r.Name] {
+						continue
+					}
+					if !isWithinLastActivity(client, r, repo) {
+						continue
 					}
 					urls, _, err := client.GetCloneUrl(r.ID)
 					if err != nil {
@@ -189,7 +226,7 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 						Name:        r.Name,
 						URL:         urls.HTTP,
 						SSHURL:      urls.SSH,
-						Token:       repo.Token,
+						Token:       token,
 						Origin:      repo,
 						Owner:       org,
 						Hoster:      types.GetHost(repo.URL),
@@ -250,6 +287,9 @@ func GetOrCreate(destination types.GenRepo, repo types.Repo) (string, error) {
 			if err != nil {
 				return "", err
 			}
+			if destination.SSH {
+				return cloneUrls.SSH, nil
+			}
 			return cloneUrls.HTTP, nil
 		}
 	}
@@ -276,6 +316,9 @@ func GetOrCreate(destination types.GenRepo, repo types.Repo) (string, error) {
 	cloneUrls, _, err := client.GetCloneUrl(project)
 	if err != nil {
 		return "", err
+	}
+	if destination.SSH {
+		return cloneUrls.SSH, nil
 	}
 
 	return cloneUrls.HTTP, nil

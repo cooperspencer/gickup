@@ -242,101 +242,110 @@ func backup(repos []types.Repo, conf *types.Conf) {
 				Msgf("%s %s to %s", logOp, types.Blue(r.Name), d.Bucket)
 
 			if !cli.Dry {
-				tempname := fmt.Sprintf("s3-%x", repotime)
-				tempdir, err := os.MkdirTemp(os.TempDir(), tempname)
-				if err != nil {
-					log.Error().
-						Str("stage", "tempclone").
-						Str("url", r.URL).
-						Msg(err.Error())
-					continue
-				}
-
-				if d.Structured {
-					r.Name = path.Join(r.Hoster, r.Owner, r.Name)
-				}
-
-				if d.DateCreateDir {
-					r.Name = currentDateDir + r.Name
-				}
-
-				defer os.RemoveAll(tempdir)
-				r.Origin.LFS = d.LFS
-				tempClonePath := path.Join(tempdir, r.Name)
-				_, err = local.TempCloneBare(r, tempClonePath)
-				if err != nil {
-					switch {
-					case errors.Is(err, git.NoErrAlreadyUpToDate):
-						log.Info().
-							Str("stage", "s3").
-							Str("url", r.URL).
-							Msg(err.Error())
-					case errors.Is(err, transport.ErrEmptyRemoteRepository):
-						log.Warn().
-							Str("repo", r.Name).
-							Msgf("%s - Skipping backup", err.Error())
-						continue
-					default:
+				func() {
+					tempname := fmt.Sprintf("s3-%x", repotime)
+					tempdir, err := os.MkdirTemp(os.TempDir(), tempname)
+					if err != nil {
 						log.Error().
 							Str("stage", "tempclone").
 							Str("url", r.URL).
-							Str("git", "clone").
 							Msg(err.Error())
-						os.RemoveAll(tempdir)
-						continue
+						return
 					}
-				}
+					defer os.RemoveAll(tempdir)
 
-				if d.UseStaticCreds {
-					// Check if environment variables are used for accesskey and secretkey
-					d.AccessKey, err = d.GetKey(d.AccessKey)
-					if err != nil {
-						log.Error().Str("stage", "s3").Str("endpoint", d.Endpoint).Str("bucket", d.Bucket).Msg(err.Error())
+					repoCopy := r
+					repoName := repoCopy.Name
+					if d.Structured {
+						repoName = path.Join(repoCopy.Hoster, repoCopy.Owner, repoName)
 					}
-					d.SecretKey, err = d.GetKey(d.SecretKey)
-					if err != nil {
-						log.Error().Str("stage", "s3").Str("endpoint", d.Endpoint).Str("bucket", d.Bucket).Msg(err.Error())
+
+					if d.DateCreateDir {
+						repoName = currentDateDir + repoName
 					}
-					if d.Token != "" {
-						d.Token, err = d.GetKey(d.Token)
-						if err != nil {
-							log.Error().Str("stage", "s3").Str("endpoint", d.Endpoint).Str("bucket", d.Bucket).Msg(err.Error())
+
+					repoCopy.Name = repoName
+					repoCopy.Origin.LFS = d.LFS
+					tempClonePath := path.Join(tempdir, repoName)
+					_, err = local.TempCloneBare(repoCopy, tempClonePath)
+					if err != nil {
+						switch {
+						case errors.Is(err, git.NoErrAlreadyUpToDate):
+							log.Info().
+								Str("stage", "s3").
+								Str("url", r.URL).
+								Msg(err.Error())
+						case errors.Is(err, transport.ErrEmptyRemoteRepository):
+							log.Warn().
+								Str("repo", repoName).
+								Msgf("%s - Skipping backup", err.Error())
+							return
+						default:
+							log.Error().
+								Str("stage", "tempclone").
+								Str("url", r.URL).
+								Str("git", "clone").
+								Msg(err.Error())
+							return
 						}
 					}
-				}
 
-				if d.Zip {
-					log.Info().
-						Msgf("zipping %s", types.Green(r.Name))
-					err := zip.Zip(tempClonePath, []string{tempClonePath})
+					if d.UseStaticCreds {
+						// Check if environment variables are used for accesskey and secretkey
+						d.AccessKey, err = d.GetKey(d.AccessKey)
+						if err != nil {
+							log.Error().Str("stage", "s3").Str("endpoint", d.Endpoint).Str("bucket", d.Bucket).Msg(err.Error())
+							return
+						}
+						d.SecretKey, err = d.GetKey(d.SecretKey)
+						if err != nil {
+							log.Error().Str("stage", "s3").Str("endpoint", d.Endpoint).Str("bucket", d.Bucket).Msg(err.Error())
+							return
+						}
+						if d.Token != "" {
+							d.Token, err = d.GetKey(d.Token)
+							if err != nil {
+								log.Error().Str("stage", "s3").Str("endpoint", d.Endpoint).Str("bucket", d.Bucket).Msg(err.Error())
+								return
+							}
+						}
+					}
+
+					if d.Zip {
+						log.Info().
+							Msgf("zipping %s", types.Green(repoName))
+						err := zip.Zip(tempClonePath, []string{tempClonePath})
+						if err != nil {
+							log.Error().
+								Str("stage", "zip").
+								Str("url", r.URL).
+								Str("repo", repoName).
+								Msg(err.Error())
+							log.Error().Msgf("Skipping backup of %s due to error while zipping", repoName)
+							return
+						}
+					}
+					s3opts := &minio.PutObjectOptions{
+						StorageClass: d.StorageClass,
+					}
+					if d.SrcRepoUrlTagKey != nil {
+						s3opts.UserTags = map[string]string{
+							*d.SrcRepoUrlTagKey: r.URL,
+						}
+					}
+					err = s3.UploadDirToS3(tempdir, d, s3opts)
 					if err != nil {
-						log.Error().
-							Str("stage", "zip").
-							Str("url", r.URL).
-							Str("repo", r.Name).
-							Msg(err.Error())
-						log.Error().Msgf("Skipping backup of %s due to error while zipping", r.Name)
-						continue
+						log.Error().Str("stage", "s3").Str("endpoint", d.Endpoint).Str("bucket", d.Bucket).Msg(err.Error())
+						return
 					}
-				}
-				s3opts := &minio.PutObjectOptions{
-					StorageClass: d.StorageClass,
-				}
-				if d.SrcRepoUrlTagKey != nil {
-					s3opts.UserTags = map[string]string{
-						*d.SrcRepoUrlTagKey: r.URL,
+					err = s3.DeleteObjectsNotInRepo(tempdir, repoName, d)
+					if err != nil {
+						log.Error().Str("stage", "s3").Str("endpoint", d.Endpoint).Str("bucket", d.Bucket).Msg(err.Error())
+						return
 					}
-				}
-				err = s3.UploadDirToS3(tempdir, d, s3opts)
-				if err != nil {
-					log.Error().Str("stage", "s3").Str("endpoint", d.Endpoint).Str("bucket", d.Bucket).Msg(err.Error())
-				}
-				err = s3.DeleteObjectsNotInRepo(tempdir, r.Name, d)
-				if err != nil {
-					log.Error().Str("stage", "s3").Str("endpoint", d.Endpoint).Str("bucket", d.Bucket).Msg(err.Error())
-				}
-				prometheus.RepoTime.WithLabelValues(r.Hoster, r.Name, r.Owner, "s3", d.Endpoint).Set(time.Since(repotime).Seconds())
-				status = 1
+					prometheus.RepoTime.WithLabelValues(r.Hoster, r.Name, r.Owner, "s3", d.Endpoint).Set(time.Since(repotime).Seconds())
+					status = 1
+				}()
 
 				prometheus.RepoSuccess.WithLabelValues(r.Hoster, r.Name, r.Owner, "s3", d.Endpoint).Set(float64(status))
 				prometheus.DestinationBackupsComplete.WithLabelValues("s3").Inc()
@@ -352,6 +361,8 @@ func backup(repos []types.Repo, conf *types.Conf) {
 				log.Error().
 					Str("stage", "init").
 					Msg(err.Error())
+				prometheus.RepoSuccess.WithLabelValues(r.Hoster, r.Name, r.Owner, "azureblob", d.Container).Set(0)
+				prometheus.DestinationBackupsComplete.WithLabelValues("azureblob").Inc()
 				continue
 			}
 
@@ -364,70 +375,76 @@ func backup(repos []types.Repo, conf *types.Conf) {
 				Msgf("%s %s to blob container %s", logOp, types.Blue(r.Name), d.Container)
 
 			if !cli.Dry {
-				tempname := fmt.Sprintf("azureblob-%x", repotime)
-				tempdir, err := os.MkdirTemp(os.TempDir(), tempname)
-				if err != nil {
-					log.Error().
-						Str("stage", "tempclone").
-						Msg(err.Error())
-					continue
-				}
-
-				if d.Structured {
-					r.Name = path.Join(r.Hoster, r.Owner, r.Name)
-				}
-
-				if d.DateCreateDir {
-					r.Name = currentDateDir + r.Name
-				}
-
-				defer os.RemoveAll(tempdir)
-				tempClonePath := path.Join(tempdir, r.Name)
-				_, err = local.TempCloneBare(r, tempClonePath)
-				if err != nil {
-					switch {
-					case errors.Is(err, git.NoErrAlreadyUpToDate):
-						log.Info().
-							Str("stage", "azureblob").
-							Msg(err.Error())
-					case errors.Is(err, transport.ErrEmptyRemoteRepository):
-						log.Warn().
-							Str("repo", r.Name).
-							Msgf("%s - Skipping backup", err.Error())
-						continue
-					default:
-						log.Error().
-							Str("stage", "tempclone").
-							Str("git", "clone").
-							Msg(err.Error())
-						os.RemoveAll(tempdir)
-						continue
-					}
-				}
-
-				if d.Zip {
-					log.Info().
-						Msgf("zipping %s", types.Green(r.Name))
-					err := zip.Zip(tempClonePath, []string{tempClonePath})
+				func() {
+					tempname := fmt.Sprintf("azureblob-%x", repotime)
+					tempdir, err := os.MkdirTemp(os.TempDir(), tempname)
 					if err != nil {
 						log.Error().
-							Str("stage", "zip").
-							Str("repo", r.Name).
+							Str("stage", "tempclone").
 							Msg(err.Error())
-						log.Error().Msgf("Skipping backup of %s due to error while zipping", r.Name)
-						continue
+						return
 					}
-				}
-				err = azureblob.UploadDirToBlobStorage(tempdir, d, azureblobclient)
-				if err != nil {
-					log.Error().Str("stage", "azureblob").Str("container", d.Container).Msg(err.Error())
-				}
-				err = azureblob.DeleteObjectsNotInRepo(tempdir, r.Name, d, azureblobclient)
-				if err != nil {
-					log.Error().Str("stage", "azureblob").Str("container", d.Container).Msg(err.Error())
-				}
-				prometheus.RepoTime.WithLabelValues(r.Hoster, r.Name, r.Owner, "azureblob", d.Container).Set(time.Since(repotime).Seconds())
-				status = 1
+					defer os.RemoveAll(tempdir)
+
+					repoCopy := r
+					repoName := repoCopy.Name
+					if d.Structured {
+						repoName = path.Join(repoCopy.Hoster, repoCopy.Owner, repoName)
+					}
+
+					if d.DateCreateDir {
+						repoName = currentDateDir + repoName
+					}
+
+					repoCopy.Name = repoName
+					tempClonePath := path.Join(tempdir, repoName)
+					_, err = local.TempCloneBare(repoCopy, tempClonePath)
+					if err != nil {
+						switch {
+						case errors.Is(err, git.NoErrAlreadyUpToDate):
+							log.Info().
+								Str("stage", "azureblob").
+								Msg(err.Error())
+						case errors.Is(err, transport.ErrEmptyRemoteRepository):
+							log.Warn().
+								Str("repo", repoName).
+								Msgf("%s - Skipping backup", err.Error())
+							return
+						default:
+							log.Error().
+								Str("stage", "tempclone").
+								Str("git", "clone").
+								Msg(err.Error())
+							return
+						}
+					}
+
+					if d.Zip {
+						log.Info().
+							Msgf("zipping %s", types.Green(repoName))
+						err := zip.Zip(tempClonePath, []string{tempClonePath})
+						if err != nil {
+							log.Error().
+								Str("stage", "zip").
+								Str("repo", repoName).
+								Msg(err.Error())
+							log.Error().Msgf("Skipping backup of %s due to error while zipping", repoName)
+							return
+						}
+					}
+					err = azureblob.UploadDirToBlobStorage(tempdir, d, azureblobclient)
+					if err != nil {
+						log.Error().Str("stage", "azureblob").Str("container", d.Container).Msg(err.Error())
+						return
+					}
+					err = azureblob.DeleteObjectsNotInRepo(tempdir, repoName, d, azureblobclient)
+					if err != nil {
+						log.Error().Str("stage", "azureblob").Str("container", d.Container).Msg(err.Error())
+						return
+					}
+					prometheus.RepoTime.WithLabelValues(r.Hoster, r.Name, r.Owner, "azureblob", d.Container).Set(time.Since(repotime).Seconds())
+					status = 1
+				}()
 
 				prometheus.RepoSuccess.WithLabelValues(r.Hoster, r.Name, r.Owner, "azureblob", d.Container).Set(float64(status))
 				prometheus.DestinationBackupsComplete.WithLabelValues("azureblob").Inc()
@@ -448,71 +465,77 @@ func backup(repos []types.Repo, conf *types.Conf) {
 				Msgf("%s %s to %s", logOp, types.Blue(r.Name), d.Url)
 
 			if !cli.Dry {
-				tempname := fmt.Sprintf("webdav-%x", repotime)
-				tempdir, err := os.MkdirTemp(os.TempDir(), tempname)
-				if err != nil {
-					log.Error().
-						Str("stage", "tempclone").
-						Str("url", r.URL).
-						Msg(err.Error())
-					continue
-				}
-
-				if d.Structured {
-					r.Name = path.Join(r.Hoster, r.Owner, r.Name)
-				}
-
-				if d.DateCreateDir {
-					r.Name = currentDateDir + r.Name
-				}
-
-				defer os.RemoveAll(tempdir)
-				tempClonePath := path.Join(tempdir, r.Name)
-				_, err = local.TempCloneBare(r, tempClonePath)
-				if err != nil {
-					switch {
-					case errors.Is(err, git.NoErrAlreadyUpToDate):
-						log.Info().
-							Str("stage", "webdav").
-							Msg(err.Error())
-					case errors.Is(err, transport.ErrEmptyRemoteRepository):
-						log.Warn().
-							Str("repo", r.Name).
-							Msgf("%s - Skipping backup", err.Error())
-						continue
-					default:
-						log.Error().
-							Str("stage", "tempclone").
-							Str("git", "clone").
-							Msg(err.Error())
-						os.RemoveAll(tempdir)
-						continue
-					}
-				}
-
-				if d.Zip {
-					log.Info().
-						Msgf("zipping %s", types.Green(r.Name))
-					err := zip.Zip(tempClonePath, []string{tempClonePath})
+				func() {
+					tempname := fmt.Sprintf("webdav-%x", repotime)
+					tempdir, err := os.MkdirTemp(os.TempDir(), tempname)
 					if err != nil {
 						log.Error().
-							Str("stage", "zip").
-							Str("repo", r.Name).
+							Str("stage", "tempclone").
+							Str("url", r.URL).
 							Msg(err.Error())
-						log.Error().Msgf("Skipping backup of %s due to error while zipping", r.Name)
-						continue
+						return
 					}
-				}
-				err = webdav.UploadDirToWebDAV(tempdir, d)
-				if err != nil {
-					log.Error().Str("stage", "webdav").Str("url", d.Url).Msg(err.Error())
-				}
-				err = webdav.DeleteObjectsNotInRepo(tempdir, r.Name, d)
-				if err != nil {
-					log.Error().Str("stage", "webdav").Str("url", d.Url).Msg(err.Error())
-				}
-				prometheus.RepoTime.WithLabelValues(r.Hoster, r.Name, r.Owner, "webdav", d.Url).Set(time.Since(repotime).Seconds())
-				status = 1
+					defer os.RemoveAll(tempdir)
+
+					repoCopy := r
+					repoName := repoCopy.Name
+					if d.Structured {
+						repoName = path.Join(repoCopy.Hoster, repoCopy.Owner, repoName)
+					}
+
+					if d.DateCreateDir {
+						repoName = currentDateDir + repoName
+					}
+
+					repoCopy.Name = repoName
+					tempClonePath := path.Join(tempdir, repoName)
+					_, err = local.TempCloneBare(repoCopy, tempClonePath)
+					if err != nil {
+						switch {
+						case errors.Is(err, git.NoErrAlreadyUpToDate):
+							log.Info().
+								Str("stage", "webdav").
+								Msg(err.Error())
+						case errors.Is(err, transport.ErrEmptyRemoteRepository):
+							log.Warn().
+								Str("repo", repoName).
+								Msgf("%s - Skipping backup", err.Error())
+							return
+						default:
+							log.Error().
+								Str("stage", "tempclone").
+								Str("git", "clone").
+								Msg(err.Error())
+							return
+						}
+					}
+
+					if d.Zip {
+						log.Info().
+							Msgf("zipping %s", types.Green(repoName))
+						err := zip.Zip(tempClonePath, []string{tempClonePath})
+						if err != nil {
+							log.Error().
+								Str("stage", "zip").
+								Str("repo", repoName).
+								Msg(err.Error())
+							log.Error().Msgf("Skipping backup of %s due to error while zipping", repoName)
+							return
+						}
+					}
+					err = webdav.UploadDirToWebDAV(tempdir, d)
+					if err != nil {
+						log.Error().Str("stage", "webdav").Str("url", d.Url).Msg(err.Error())
+						return
+					}
+					err = webdav.DeleteObjectsNotInRepo(tempdir, repoName, d)
+					if err != nil {
+						log.Error().Str("stage", "webdav").Str("url", d.Url).Msg(err.Error())
+						return
+					}
+					prometheus.RepoTime.WithLabelValues(r.Hoster, r.Name, r.Owner, "webdav", d.Url).Set(time.Since(repotime).Seconds())
+					status = 1
+				}()
 
 				prometheus.RepoSuccess.WithLabelValues(r.Hoster, r.Name, r.Owner, "webdav", d.Url).Set(float64(status))
 				prometheus.DestinationBackupsComplete.WithLabelValues("webdav").Inc()
@@ -536,66 +559,63 @@ func backup(repos []types.Repo, conf *types.Conf) {
 						Msgf("mirroring %s to %s", types.Blue(r.Name), d.URL)
 
 					if !cli.Dry {
-						tempdir, err := os.MkdirTemp(os.TempDir(), fmt.Sprintf("gitea-%x", repotime))
-						if err != nil {
-							log.Error().
-								Str("stage", "tempclone").
-								Str("url", r.URL).
-								Msg(err.Error())
-							continue
-						}
-
-						defer os.RemoveAll(tempdir)
-						temprepo, err := local.TempClone(r, tempdir)
-						if err != nil {
-							if errors.Is(err, git.NoErrAlreadyUpToDate) {
-								log.Info().
-									Str("stage", "gitea").
-									Str("url", r.URL).
-									Msg(err.Error())
-							} else {
+						func() {
+							tempdir, err := os.MkdirTemp(os.TempDir(), fmt.Sprintf("gitea-%x", repotime))
+							if err != nil {
 								log.Error().
 									Str("stage", "tempclone").
 									Str("url", r.URL).
-									Str("git", "clone").
 									Msg(err.Error())
-								os.RemoveAll(tempdir)
-								continue
+								return
 							}
-						}
+							defer os.RemoveAll(tempdir)
 
-						cloneurl, err := gitea.GetOrCreate(d, r)
-						if err != nil {
-							log.Error().
-								Str("stage", "gitea").
-								Str("url", r.URL).
-								Msg(err.Error())
-							os.RemoveAll(tempdir)
-							continue
-						}
+							temprepo, err := local.TempClone(r, tempdir)
+							if err != nil {
+								if errors.Is(err, git.NoErrAlreadyUpToDate) {
+									log.Info().
+										Str("stage", "gitea").
+										Str("url", r.URL).
+										Msg(err.Error())
+								} else {
+									log.Error().
+										Str("stage", "tempclone").
+										Str("url", r.URL).
+										Str("git", "clone").
+										Msg(err.Error())
+									return
+								}
+							}
 
-						err = local.CreateRemotePush(temprepo, d, cloneurl, d.GetToken(), r.Origin.LFS)
-						if err != nil {
-							if errors.Is(err, git.NoErrAlreadyUpToDate) {
-								log.Info().
-									Str("stage", "gitea").
-									Str("url", r.URL).
-									Msg(err.Error())
-							} else {
+							cloneurl, err := gitea.GetOrCreate(d, r)
+							if err != nil {
 								log.Error().
 									Str("stage", "gitea").
 									Str("url", r.URL).
-									Str("git", "push").
 									Msg(err.Error())
-								os.RemoveAll(tempdir)
-								continue
+								return
 							}
-						}
 
-						prometheus.RepoTime.WithLabelValues(r.Hoster, r.Name, r.Owner, "gitea", d.URL).Set(time.Since(repotime).Seconds())
-						status = 1
+							err = local.CreateRemotePush(temprepo, d, cloneurl, d.GetToken(), r.Origin.LFS)
+							if err != nil {
+								if errors.Is(err, git.NoErrAlreadyUpToDate) {
+									log.Info().
+										Str("stage", "gitea").
+										Str("url", r.URL).
+										Msg(err.Error())
+								} else {
+									log.Error().
+										Str("stage", "gitea").
+										Str("url", r.URL).
+										Str("git", "push").
+										Msg(err.Error())
+									return
+								}
+							}
 
-						prometheus.RepoSuccess.WithLabelValues(r.Hoster, r.Name, r.Owner, "gitea", d.URL).Set(float64(status))
+							prometheus.RepoTime.WithLabelValues(r.Hoster, r.Name, r.Owner, "gitea", d.URL).Set(time.Since(repotime).Seconds())
+							status = 1
+						}()
 					}
 				} else if gitea.Backup(r, d, cli.Dry) {
 					prometheus.RepoTime.WithLabelValues(r.Hoster, r.Name, r.Owner, "gitea", d.URL).Set(time.Since(repotime).Seconds())
@@ -618,66 +638,63 @@ func backup(repos []types.Repo, conf *types.Conf) {
 						Msgf("mirroring %s to %s", types.Blue(r.Name), d.URL)
 
 					if !cli.Dry {
-						tempdir, err := os.MkdirTemp(os.TempDir(), fmt.Sprintf("gogs-%x", repotime))
-						if err != nil {
-							log.Error().
-								Str("stage", "tempclone").
-								Str("url", r.URL).
-								Msg(err.Error())
-							continue
-						}
-
-						defer os.RemoveAll(tempdir)
-						temprepo, err := local.TempClone(r, tempdir)
-						if err != nil {
-							if errors.Is(err, git.NoErrAlreadyUpToDate) {
-								log.Info().
-									Str("stage", "gogs").
-									Str("url", r.URL).
-									Msg(err.Error())
-							} else {
+						func() {
+							tempdir, err := os.MkdirTemp(os.TempDir(), fmt.Sprintf("gogs-%x", repotime))
+							if err != nil {
 								log.Error().
 									Str("stage", "tempclone").
 									Str("url", r.URL).
-									Str("git", "clone").
 									Msg(err.Error())
-								os.RemoveAll(tempdir)
-								continue
+								return
 							}
-						}
+							defer os.RemoveAll(tempdir)
 
-						cloneurl, err := gogs.GetOrCreate(d, r)
-						if err != nil {
-							log.Error().
-								Str("stage", "gogs").
-								Str("url", r.URL).
-								Msg(err.Error())
-							os.RemoveAll(tempdir)
-							continue
-						}
+							temprepo, err := local.TempClone(r, tempdir)
+							if err != nil {
+								if errors.Is(err, git.NoErrAlreadyUpToDate) {
+									log.Info().
+										Str("stage", "gogs").
+										Str("url", r.URL).
+										Msg(err.Error())
+								} else {
+									log.Error().
+										Str("stage", "tempclone").
+										Str("url", r.URL).
+										Str("git", "clone").
+										Msg(err.Error())
+									return
+								}
+							}
 
-						err = local.CreateRemotePush(temprepo, d, cloneurl, d.GetToken(), r.Origin.LFS)
-						if err != nil {
-							if errors.Is(err, git.NoErrAlreadyUpToDate) {
-								log.Info().
-									Str("stage", "gogs").
-									Str("url", r.URL).
-									Msg(err.Error())
-							} else {
+							cloneurl, err := gogs.GetOrCreate(d, r)
+							if err != nil {
 								log.Error().
 									Str("stage", "gogs").
 									Str("url", r.URL).
-									Str("git", "push").
 									Msg(err.Error())
-								os.RemoveAll(tempdir)
-								continue
+								return
 							}
-						}
 
-						prometheus.RepoTime.WithLabelValues(r.Hoster, r.Name, r.Owner, "gogs", d.URL).Set(time.Since(repotime).Seconds())
-						status = 1
+							err = local.CreateRemotePush(temprepo, d, cloneurl, d.GetToken(), r.Origin.LFS)
+							if err != nil {
+								if errors.Is(err, git.NoErrAlreadyUpToDate) {
+									log.Info().
+										Str("stage", "gogs").
+										Str("url", r.URL).
+										Msg(err.Error())
+								} else {
+									log.Error().
+										Str("stage", "gogs").
+										Str("url", r.URL).
+										Str("git", "push").
+										Msg(err.Error())
+									return
+								}
+							}
 
-						prometheus.RepoSuccess.WithLabelValues(r.Hoster, r.Name, r.Owner, "gogs", d.URL).Set(float64(status))
+							prometheus.RepoTime.WithLabelValues(r.Hoster, r.Name, r.Owner, "gogs", d.URL).Set(time.Since(repotime).Seconds())
+							status = 1
+						}()
 					}
 				} else if gogs.Backup(r, d, cli.Dry) {
 					prometheus.RepoTime.WithLabelValues(r.Hoster, r.Name, r.Owner, "gogs", d.URL).Set(time.Since(repotime).Seconds())
@@ -704,66 +721,63 @@ func backup(repos []types.Repo, conf *types.Conf) {
 						Msgf("mirroring %s to %s", types.Blue(r.Name), d.URL)
 
 					if !cli.Dry {
-						tempdir, err := os.MkdirTemp(os.TempDir(), fmt.Sprintf("gitlab-%x", repotime))
-						if err != nil {
-							log.Error().
-								Str("stage", "tempclone").
-								Str("url", r.URL).
-								Msg(err.Error())
-							continue
-						}
-
-						defer os.RemoveAll(tempdir)
-						temprepo, err := local.TempClone(r, tempdir)
-						if err != nil {
-							if errors.Is(err, git.NoErrAlreadyUpToDate) {
-								log.Info().
-									Str("stage", "gitlab").
-									Str("url", r.URL).
-									Msg(err.Error())
-							} else {
+						func() {
+							tempdir, err := os.MkdirTemp(os.TempDir(), fmt.Sprintf("gitlab-%x", repotime))
+							if err != nil {
 								log.Error().
 									Str("stage", "tempclone").
 									Str("url", r.URL).
-									Str("git", "clone").
 									Msg(err.Error())
-								os.RemoveAll(tempdir)
-								continue
+								return
 							}
-						}
+							defer os.RemoveAll(tempdir)
 
-						cloneurl, err := gitlab.GetOrCreate(d, r)
-						if err != nil {
-							log.Error().
-								Str("stage", "gitlab").
-								Str("url", r.URL).
-								Msg(err.Error())
-							os.RemoveAll(tempdir)
-							continue
-						}
+							temprepo, err := local.TempClone(r, tempdir)
+							if err != nil {
+								if errors.Is(err, git.NoErrAlreadyUpToDate) {
+									log.Info().
+										Str("stage", "gitlab").
+										Str("url", r.URL).
+										Msg(err.Error())
+								} else {
+									log.Error().
+										Str("stage", "tempclone").
+										Str("url", r.URL).
+										Str("git", "clone").
+										Msg(err.Error())
+									return
+								}
+							}
 
-						err = local.CreateRemotePush(temprepo, d, cloneurl, d.GetToken(), r.Origin.LFS)
-						if err != nil {
-							if errors.Is(err, git.NoErrAlreadyUpToDate) {
-								log.Info().
-									Str("stage", "gitlab").
-									Str("url", r.URL).
-									Msg(err.Error())
-							} else {
+							cloneurl, err := gitlab.GetOrCreate(d, r)
+							if err != nil {
 								log.Error().
 									Str("stage", "gitlab").
 									Str("url", r.URL).
-									Str("git", "push").
 									Msg(err.Error())
-								os.RemoveAll(tempdir)
-								continue
+								return
 							}
-						}
 
-						prometheus.RepoTime.WithLabelValues(r.Hoster, r.Name, r.Owner, "gitlab", d.URL).Set(time.Since(repotime).Seconds())
-						status = 1
+							err = local.CreateRemotePush(temprepo, d, cloneurl, d.GetToken(), r.Origin.LFS)
+							if err != nil {
+								if errors.Is(err, git.NoErrAlreadyUpToDate) {
+									log.Info().
+										Str("stage", "gitlab").
+										Str("url", r.URL).
+										Msg(err.Error())
+								} else {
+									log.Error().
+										Str("stage", "gitlab").
+										Str("url", r.URL).
+										Str("git", "push").
+										Msg(err.Error())
+									return
+								}
+							}
 
-						prometheus.RepoSuccess.WithLabelValues(r.Hoster, r.Name, r.Owner, "gitlab", d.URL).Set(float64(status))
+							prometheus.RepoTime.WithLabelValues(r.Hoster, r.Name, r.Owner, "gitlab", d.URL).Set(time.Since(repotime).Seconds())
+							status = 1
+						}()
 					}
 				} else if gitlab.Backup(r, d, cli.Dry) {
 					prometheus.RepoTime.WithLabelValues(r.Hoster, r.Name, r.Owner, "gitlab", d.URL).Set(time.Since(repotime).Seconds())
@@ -779,73 +793,76 @@ func backup(repos []types.Repo, conf *types.Conf) {
 			if !strings.HasSuffix(r.Name, ".wiki") {
 				repotime := time.Now()
 				status := 0
+				destURL := d.URL
+				if destURL == "" {
+					destURL = "https://github.com"
+				}
 
 				log.Info().
 					Str("stage", "github").
-					Str("url", "https://github.com").
-					Msgf("mirroring %s to %s", types.Blue(r.Name), "https://github.com")
+					Str("url", destURL).
+					Msgf("mirroring %s to %s", types.Blue(r.Name), destURL)
 
 				if !cli.Dry {
-					tempdir, err := os.MkdirTemp(os.TempDir(), fmt.Sprintf("github-%x", repotime))
-					if err != nil {
-						log.Error().
-							Str("stage", "tempclone").
-							Str("url", r.URL).
-							Msg(err.Error())
-						continue
-					}
-
-					defer os.RemoveAll(tempdir)
-					temprepo, err := local.TempClone(r, tempdir)
-					if err != nil {
-						if errors.Is(err, git.NoErrAlreadyUpToDate) {
-							log.Info().
-								Str("stage", "github").
-								Str("url", r.URL).
-								Msg(err.Error())
-						} else {
+					func() {
+						tempdir, err := os.MkdirTemp(os.TempDir(), fmt.Sprintf("github-%x", repotime))
+						if err != nil {
 							log.Error().
 								Str("stage", "tempclone").
 								Str("url", r.URL).
-								Str("git", "clone").
 								Msg(err.Error())
-							os.RemoveAll(tempdir)
-							continue
+							return
 						}
-					}
+						defer os.RemoveAll(tempdir)
 
-					cloneurl, destinationtoken, err := github.GetOrCreate(d, r)
-					if err != nil {
-						log.Error().
-							Str("stage", "github").
-							Str("url", r.URL).
-							Msg(err.Error())
-						os.RemoveAll(tempdir)
-						continue
-					}
+						temprepo, err := local.TempClone(r, tempdir)
+						if err != nil {
+							if errors.Is(err, git.NoErrAlreadyUpToDate) {
+								log.Info().
+									Str("stage", "github").
+									Str("url", r.URL).
+									Msg(err.Error())
+							} else {
+								log.Error().
+									Str("stage", "tempclone").
+									Str("url", r.URL).
+									Str("git", "clone").
+									Msg(err.Error())
+								return
+							}
+						}
 
-					err = local.CreateRemotePush(temprepo, d, cloneurl, destinationtoken, r.Origin.LFS)
-					if err != nil {
-						if errors.Is(err, git.NoErrAlreadyUpToDate) {
-							log.Info().
-								Str("stage", "github").
-								Str("url", r.URL).
-								Msg(err.Error())
-						} else {
+						cloneurl, destinationtoken, err := github.GetOrCreate(d, r)
+						if err != nil {
 							log.Error().
 								Str("stage", "github").
 								Str("url", r.URL).
-								Str("git", "push").
 								Msg(err.Error())
-							os.RemoveAll(tempdir)
-							continue
+							return
 						}
-					}
 
-					prometheus.RepoTime.WithLabelValues(r.Hoster, r.Name, r.Owner, "github", "https://github.com").Set(time.Since(repotime).Seconds())
-					status = 1
+						err = local.CreateRemotePush(temprepo, d, cloneurl, destinationtoken, r.Origin.LFS)
+						if err != nil {
+							if errors.Is(err, git.NoErrAlreadyUpToDate) {
+								log.Info().
+									Str("stage", "github").
+									Str("url", r.URL).
+									Msg(err.Error())
+							} else {
+								log.Error().
+									Str("stage", "github").
+									Str("url", r.URL).
+									Str("git", "push").
+									Msg(err.Error())
+								return
+							}
+						}
 
-					prometheus.RepoSuccess.WithLabelValues(r.Hoster, r.Name, r.Owner, "github", "https://github.com").Set(float64(status))
+						prometheus.RepoTime.WithLabelValues(r.Hoster, r.Name, r.Owner, "github", destURL).Set(time.Since(repotime).Seconds())
+						status = 1
+					}()
+
+					prometheus.RepoSuccess.WithLabelValues(r.Hoster, r.Name, r.Owner, "github", destURL).Set(float64(status))
 					prometheus.DestinationBackupsComplete.WithLabelValues("github").Inc()
 				}
 			}
@@ -865,66 +882,64 @@ func backup(repos []types.Repo, conf *types.Conf) {
 					Msgf("mirroring %s to %s", types.Blue(r.Name), d.URL)
 
 				if !cli.Dry {
-					tempdir, err := os.MkdirTemp(os.TempDir(), fmt.Sprintf("onedev-%x", repotime))
-					if err != nil {
-						log.Error().
-							Str("stage", "tempclone").
-							Str("url", r.URL).
-							Msg(err.Error())
-						continue
-					}
-
-					defer os.RemoveAll(tempdir)
-					temprepo, err := local.TempClone(r, tempdir)
-					if err != nil {
-						if errors.Is(err, git.NoErrAlreadyUpToDate) {
-							log.Info().
-								Str("stage", "onedev").
-								Str("url", r.URL).
-								Msg(err.Error())
-						} else {
+					func() {
+						tempdir, err := os.MkdirTemp(os.TempDir(), fmt.Sprintf("onedev-%x", repotime))
+						if err != nil {
 							log.Error().
 								Str("stage", "tempclone").
 								Str("url", r.URL).
 								Msg(err.Error())
-							os.RemoveAll(tempdir)
-							continue
+							return
 						}
-					}
+						defer os.RemoveAll(tempdir)
 
-					cloneurl, err := onedev.GetOrCreate(d, r)
-					if err != nil {
-						log.Error().
-							Str("stage", "onedev").
-							Str("url", r.URL).
-							Msg(err.Error())
-						os.RemoveAll(tempdir)
-						continue
-					}
+						temprepo, err := local.TempClone(r, tempdir)
+						if err != nil {
+							if errors.Is(err, git.NoErrAlreadyUpToDate) {
+								log.Info().
+									Str("stage", "onedev").
+									Str("url", r.URL).
+									Msg(err.Error())
+							} else {
+								log.Error().
+									Str("stage", "tempclone").
+									Str("url", r.URL).
+									Msg(err.Error())
+								return
+							}
+						}
 
-					err = local.CreateRemotePush(temprepo, d, cloneurl, d.GetToken(), r.Origin.LFS)
-					if err != nil {
-						if errors.Is(err, git.NoErrAlreadyUpToDate) {
-							log.Info().
-								Str("stage", "onedev").
-								Str("url", r.URL).
-								Msg(err.Error())
-						} else {
+						cloneurl, err := onedev.GetOrCreate(d, r)
+						if err != nil {
 							log.Error().
 								Str("stage", "onedev").
 								Str("url", r.URL).
 								Msg(err.Error())
-							os.RemoveAll(tempdir)
-							continue
+							return
 						}
-					}
 
-					prometheus.RepoTime.WithLabelValues(r.Hoster, r.Name, r.Owner, "onedev", d.URL).Set(time.Since(repotime).Seconds())
-					status = 1
+						err = local.CreateRemotePush(temprepo, d, cloneurl, d.GetToken(), r.Origin.LFS)
+						if err != nil {
+							if errors.Is(err, git.NoErrAlreadyUpToDate) {
+								log.Info().
+									Str("stage", "onedev").
+									Str("url", r.URL).
+									Msg(err.Error())
+							} else {
+								log.Error().
+									Str("stage", "onedev").
+									Str("url", r.URL).
+									Msg(err.Error())
+								return
+							}
+						}
+
+						prometheus.RepoTime.WithLabelValues(r.Hoster, r.Name, r.Owner, "onedev", d.URL).Set(time.Since(repotime).Seconds())
+						status = 1
+					}()
 
 					prometheus.RepoSuccess.WithLabelValues(r.Hoster, r.Name, r.Owner, "onedev", d.URL).Set(float64(status))
 					prometheus.DestinationBackupsComplete.WithLabelValues("onedev").Inc()
-					os.RemoveAll(tempdir)
 				}
 			}
 		}
@@ -944,66 +959,64 @@ func backup(repos []types.Repo, conf *types.Conf) {
 					Msgf("mirroring %s to %s", types.Blue(r.Name), d.URL)
 
 				if !cli.Dry {
-					tempdir, err := os.MkdirTemp(os.TempDir(), fmt.Sprintf("sourcehut-%x", repotime))
-					if err != nil {
-						log.Error().
-							Str("stage", "tempclone").
-							Str("url", r.URL).
-							Msg(err.Error())
-						continue
-					}
-
-					defer os.RemoveAll(tempdir)
-					temprepo, err := local.TempClone(r, tempdir)
-					if err != nil {
-						if errors.Is(err, git.NoErrAlreadyUpToDate) {
-							log.Info().
-								Str("stage", "sourcehut").
-								Str("url", r.URL).
-								Msg(err.Error())
-						} else {
+					func() {
+						tempdir, err := os.MkdirTemp(os.TempDir(), fmt.Sprintf("sourcehut-%x", repotime))
+						if err != nil {
 							log.Error().
 								Str("stage", "tempclone").
 								Str("url", r.URL).
 								Msg(err.Error())
-							os.RemoveAll(tempdir)
-							continue
+							return
 						}
-					}
+						defer os.RemoveAll(tempdir)
 
-					cloneurl, err := sourcehut.GetOrCreate(d, r)
-					if err != nil {
-						log.Error().
-							Str("stage", "sourcehut").
-							Str("url", r.URL).
-							Msg(err.Error())
-						os.RemoveAll(tempdir)
-						continue
-					}
+						temprepo, err := local.TempClone(r, tempdir)
+						if err != nil {
+							if errors.Is(err, git.NoErrAlreadyUpToDate) {
+								log.Info().
+									Str("stage", "sourcehut").
+									Str("url", r.URL).
+									Msg(err.Error())
+							} else {
+								log.Error().
+									Str("stage", "tempclone").
+									Str("url", r.URL).
+									Msg(err.Error())
+								return
+							}
+						}
 
-					err = local.CreateRemotePush(temprepo, d, cloneurl, d.GetToken(), r.Origin.LFS)
-					if err != nil {
-						if errors.Is(err, git.NoErrAlreadyUpToDate) {
-							log.Info().
-								Str("stage", "sourcehut").
-								Str("url", r.URL).
-								Msg(err.Error())
-						} else {
+						cloneurl, err := sourcehut.GetOrCreate(d, r)
+						if err != nil {
 							log.Error().
 								Str("stage", "sourcehut").
 								Str("url", r.URL).
 								Msg(err.Error())
-							os.RemoveAll(tempdir)
-							continue
+							return
 						}
-					}
 
-					prometheus.RepoTime.WithLabelValues(r.Hoster, r.Name, r.Owner, "sourcehut", d.URL).Set(time.Since(repotime).Seconds())
-					status = 1
+						err = local.CreateRemotePush(temprepo, d, cloneurl, d.GetToken(), r.Origin.LFS)
+						if err != nil {
+							if errors.Is(err, git.NoErrAlreadyUpToDate) {
+								log.Info().
+									Str("stage", "sourcehut").
+									Str("url", r.URL).
+									Msg(err.Error())
+							} else {
+								log.Error().
+									Str("stage", "sourcehut").
+									Str("url", r.URL).
+									Msg(err.Error())
+								return
+							}
+						}
+
+						prometheus.RepoTime.WithLabelValues(r.Hoster, r.Name, r.Owner, "sourcehut", d.URL).Set(time.Since(repotime).Seconds())
+						status = 1
+					}()
 
 					prometheus.RepoSuccess.WithLabelValues(r.Hoster, r.Name, r.Owner, "sourcehut", d.URL).Set(float64(status))
 					prometheus.DestinationBackupsComplete.WithLabelValues("sourcehut").Inc()
-					os.RemoveAll(tempdir)
 				}
 			}
 		}
@@ -1165,6 +1178,7 @@ func backup(repos []types.Repo, conf *types.Conf) {
 func runBackup(conf *types.Conf, num int) {
 	log.Info().Msg("Backup run starting")
 
+	startErrors := logger.GetErrorCount()
 	numstring := strconv.Itoa(num)
 
 	startTime := time.Now()
@@ -1243,8 +1257,8 @@ func runBackup(conf *types.Conf, num int) {
 	prometheus.JobsComplete.Inc()
 	prometheus.JobDuration.Observe(duration.Seconds())
 
+	success := logger.GetErrorCount() == startErrors
 	exitCode := logger.GetExitCode()
-	success := exitCode == 0
 
 	title := "Backup done"
 	msg := fmt.Sprintf("backup took %v", duration)
@@ -1259,8 +1273,9 @@ func runBackup(conf *types.Conf, num int) {
 
 	if len(conf.Metrics.PushConfigs.Ntfy) > 0 {
 		for _, pusher := range conf.Metrics.PushConfigs.Ntfy {
-			pusher.ResolveToken()
-			err := ntfy.Notify(title, msg, *pusher)
+			resolved := *pusher
+			resolved.ResolveToken()
+			err := ntfy.Notify(title, msg, resolved)
 			if err != nil {
 				log.Warn().Str("push", "ntfy").Err(err).Msg("couldn't send message")
 			}
@@ -1269,8 +1284,9 @@ func runBackup(conf *types.Conf, num int) {
 
 	if len(conf.Metrics.PushConfigs.Gotify) > 0 {
 		for _, pusher := range conf.Metrics.PushConfigs.Gotify {
-			pusher.ResolveToken()
-			err := gotify.Notify(title, msg, *pusher)
+			resolved := *pusher
+			resolved.ResolveToken()
+			err := gotify.Notify(title, msg, resolved)
 			if err != nil {
 				log.Warn().Str("push", "gotify").Err(err).Msg("couldn't send message")
 			}
@@ -1367,16 +1383,26 @@ func main() {
 	}
 
 	zerolog.SetGlobalLevel(zerolog.InfoLevel)
+	stderrLevel := zerolog.InfoLevel
 	if cli.Quiet {
-		zerolog.SetGlobalLevel(zerolog.WarnLevel)
+		stderrLevel = zerolog.WarnLevel
 	}
 
 	if cli.Debug {
 		zerolog.SetGlobalLevel(zerolog.DebugLevel)
+		stderrLevel = zerolog.DebugLevel
 	}
 
 	if cli.Silent {
-		zerolog.SetGlobalLevel(zerolog.Disabled)
+		log.Logger = log.Output(io.Discard)
+	} else if cli.Quiet {
+		log.Logger = log.Output(&zerolog.FilteredLevelWriter{
+			Writer: zerolog.LevelWriterAdapter{Writer: zerolog.ConsoleWriter{
+				Out:        os.Stderr,
+				TimeFormat: timeformat,
+			}},
+			Level: stderrLevel,
+		})
 	}
 
 	if cli.Dry {
@@ -1412,7 +1438,7 @@ func main() {
 			logConf.Timeformat = timeformat
 		}
 
-		log.Logger = logger.CreateLogger(logConf)
+		log.Logger = logger.CreateLoggerWithOptions(logConf, stderrLevel, cli.Silent)
 
 		validcron := confs[0].HasValidCronSpec()
 

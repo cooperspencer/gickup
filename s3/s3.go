@@ -55,7 +55,11 @@ func UploadDirToS3(directory string, s3repo types.S3Repo, options *minio.PutObje
 		}
 
 		// Upload the file to S3-compatible storage
-		objectName := filepath.ToSlash(path[len(directory)+1:]) // Object name in bucket
+		relPath, err := filepath.Rel(directory, path)
+		if err != nil {
+			return err
+		}
+		objectName := filepath.ToSlash(relPath) // Object name in bucket
 
 		if options == nil {
 			options = &minio.PutObjectOptions{}

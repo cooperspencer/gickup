@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -52,18 +53,27 @@ func Notify(title, msg string, config types.AppriseConfig) error {
 
 	defer resp.Body.Close()
 
-	errormsg := ErrorMsg{}
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return err
 	}
-	err = json.Unmarshal(body, &errormsg)
-	if err != nil {
-		return err
+
+	errormsg := ErrorMsg{}
+	if len(bytes.TrimSpace(body)) > 0 {
+		if unmarshalErr := json.Unmarshal(body, &errormsg); unmarshalErr != nil {
+			if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+				return fmt.Errorf("received status %d from %s: %s", resp.StatusCode, url, strings.TrimSpace(string(body)))
+			}
+			return unmarshalErr
+		}
 	}
 
 	if errormsg.Error != "" {
 		return errors.New(errormsg.Error)
+	}
+
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		return fmt.Errorf("received status %d from %s", resp.StatusCode, url)
 	}
 
 	return nil
