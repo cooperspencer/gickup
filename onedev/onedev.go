@@ -13,7 +13,58 @@ import (
 	"github.com/rs/zerolog"
 )
 
-var sub zerolog.Logger
+func listAllProjects(client *onedev.Client, query string) ([]onedev.Project, error) {
+	all := []onedev.Project{}
+	opts := onedev.ProjectQueryOptions{
+		Query:  query,
+		Offset: 0,
+		Count:  100,
+	}
+	for {
+		batch, _, err := client.GetProjects(&opts)
+		if err != nil {
+			return all, err
+		}
+		all = append(all, batch...)
+		if len(batch) < opts.Count {
+			break
+		}
+		opts.Offset += opts.Count
+	}
+	return all, nil
+}
+
+func isWithinLastActivity(client *onedev.Client, r onedev.Project, repo types.GenRepo, sub zerolog.Logger) bool {
+	if repo.Filter.LastActivityDuration == 0 {
+		return true
+	}
+	defaultbranch, _, err := client.GetDefaultBranch(r.ID)
+	if err != nil {
+		sub.Warn().
+			Msgf("couldn't get default branch for %s", r.Name)
+		defaultbranch = "main"
+	}
+	if defaultbranch == "" {
+		return false
+	}
+	options := onedev.CommitQueryOptions{
+		Query:  fmt.Sprintf("branch(%s)", defaultbranch),
+		Fields: []string{onedev.Committer, onedev.Parents, onedev.Author, onedev.CommitDate, onedev.Body, onedev.FileChanges, onedev.LineChanges, onedev.Subject},
+	}
+	commits, _, err := client.GetCommits(r.ID, &options)
+	if err != nil {
+		sub.Error().
+			Msgf("can't get latest commit for %s", defaultbranch)
+		return false
+	}
+	if len(commits) > 0 {
+		lastactive := time.UnixMilli(commits[0].Author.When)
+		if time.Since(lastactive) > repo.Filter.LastActivityDuration {
+			return false
+		}
+	}
+	return true
+}
 
 func Get(conf *types.Conf) ([]types.Repo, bool) {
 	ran := false
@@ -24,7 +75,7 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 		if repo.URL == "" {
 			repo.URL = "https://code.onedev.io/"
 		}
-		sub = logger.CreateSubLogger("stage", "onedev", "url", repo.URL)
+		sub := logger.CreateSubLogger("stage", "onedev", "url", repo.URL)
 		err := repo.Filter.ParseDuration()
 		if err != nil {
 			sub.Warn().
@@ -34,26 +85,21 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 		exclude := types.GetMap(repo.Exclude)
 		excludeorgs := types.GetMap(repo.ExcludeOrgs)
 
-		if repo.Password == "" && repo.Token != "" {
-			repo.Password = repo.Token
+		token := repo.GetToken()
+		if repo.Password == "" && token != "" {
+			repo.Password = token
 		}
 
 		client := &onedev.Client{}
 
-		if repo.Token != "" || repo.TokenFile != "" {
-			client = onedev.NewClient(repo.URL, onedev.SetToken(repo.GetToken()))
+		if token != "" {
+			client = onedev.NewClient(repo.URL, onedev.SetToken(token))
 		} else {
 			if repo.Password != "" {
 				client = onedev.NewClient(repo.URL, onedev.SetBasicAuth(repo.Username, repo.Password))
 			} else {
 				client = onedev.NewClient(repo.URL)
 			}
-		}
-
-		query := onedev.ProjectQueryOptions{
-			Query:  "",
-			Offset: 0,
-			Count:  100,
 		}
 
 		user := onedev.User{}
@@ -63,7 +109,7 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 			if err != nil {
 				sub.Error().
 					Msg("can't find user")
-				break
+				continue
 			}
 			user = u
 			repo.User = user.Name
@@ -72,17 +118,96 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 		sub.Info().
 			Msgf("grabbing repositories from %s", repo.User)
 
-		if repo.User != "" {
-			query.Query = fmt.Sprintf("owned by \"%s\"", repo.User)
+		seen := map[int]bool{}
+
+		if repo.Username != "" && repo.Password != "" && len(repo.IncludeOrgs) == 0 && user.Name != "" {
+			memberships, _, err := client.GetUserMemberships(user.ID)
+			if err != nil {
+				sub.Error().
+					Msgf("couldn't get memberships for %s", user.Name)
+			}
+
+			for _, membership := range memberships {
+				group, _, err := client.GetGroup(membership.GroupID)
+				if err != nil {
+					sub.Error().
+						Msgf("couldn't get group with id %d", membership.GroupID)
+					continue
+				}
+				if !excludeorgs[group.Name] {
+					repo.IncludeOrgs = append(repo.IncludeOrgs, group.Name)
+				}
+			}
 		}
 
-		userrepos, _, err := client.GetProjects(&query)
+		if len(repo.IncludeOrgs) > 0 {
+			for _, org := range repo.IncludeOrgs {
+				orgrepos, err := listAllProjects(client, fmt.Sprintf("children of \"%s\"", org))
+				if err != nil {
+					sub.Error().
+						Msg(err.Error())
+				}
+
+				for _, r := range orgrepos {
+					if seen[r.ID] {
+						continue
+					}
+					seen[r.ID] = true
+
+					if repo.Filter.ExcludeForks {
+						if r.ForkedFromID != 0 {
+							continue
+						}
+					}
+					if exclude[r.Name] {
+						continue
+					}
+					if len(repo.Include) > 0 && !include[r.Name] {
+						continue
+					}
+					if !isWithinLastActivity(client, r, repo, sub) {
+						continue
+					}
+					urls, _, err := client.GetCloneUrl(r.ID)
+					if err != nil {
+						sub.Error().
+							Msg("couldn't get clone urls")
+						continue
+					}
+
+					repos = append(repos, types.Repo{
+						Name:        r.Name,
+						URL:         urls.HTTP,
+						SSHURL:      urls.SSH,
+						Token:       token,
+						Origin:      repo,
+						Owner:       org,
+						Hoster:      types.GetHost(repo.URL),
+						Description: r.Description,
+						Issues:      GetIssues(&r, client, repo, urls.HTTP),
+						NoTokenUser: true,
+					})
+				}
+			}
+		}
+
+		projectQuery := ""
+		if repo.User != "" {
+			projectQuery = fmt.Sprintf("owned by \"%s\"", repo.User)
+		}
+
+		userrepos, err := listAllProjects(client, projectQuery)
 		if err != nil {
 			sub.Error().
 				Msg(err.Error())
 		}
 
 		for _, r := range userrepos {
+			if seen[r.ID] {
+				continue
+			}
+			seen[r.ID] = true
+
 			urls, _, err := client.GetCloneUrl(r.ID)
 			if err != nil {
 				sub.Error().
@@ -105,35 +230,15 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 				}
 			}
 
-			defaultbranch, _, err := client.GetDefaultBranch(r.ID)
-			if err != nil {
-				sub.Warn().
-					Msgf("couldn't get default branch for %s", r.Name)
-				defaultbranch = "main"
-			}
-			if defaultbranch == "" {
+			if !isWithinLastActivity(client, r, repo, sub) {
 				continue
-			}
-			options := onedev.CommitQueryOptions{Query: fmt.Sprintf("branch(%s)", defaultbranch), Fields: []string{onedev.Committer, onedev.Parents, onedev.Author, onedev.CommitDate, onedev.Body, onedev.FileChanges, onedev.LineChanges, onedev.Subject}}
-			commits, _, err := client.GetCommits(r.ID, &options)
-			if err != nil {
-				sub.Error().
-					Msgf("can't get latest commit for %s", defaultbranch)
-				continue
-			}
-
-			if len(commits) > 0 {
-				lastactive := time.UnixMicro(commits[0].Author.When)
-				if time.Since(lastactive) > repo.Filter.LastActivityDuration && repo.Filter.LastActivityDuration != 0 {
-					continue
-				}
 			}
 
 			repos = append(repos, types.Repo{
 				Name:        r.Name,
 				URL:         urls.HTTP,
 				SSHURL:      urls.SSH,
-				Token:       repo.Token,
+				Token:       token,
 				Origin:      repo,
 				Owner:       repo.User,
 				Hoster:      types.GetHost(repo.URL),
@@ -141,64 +246,6 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 				Issues:      GetIssues(&r, client, repo, urls.HTTP),
 				NoTokenUser: true,
 			})
-		}
-
-		if repo.Username != "" && repo.Password != "" && len(repo.IncludeOrgs) == 0 && user.Name != "" {
-			memberships, _, err := client.GetUserMemberships(user.ID)
-			if err != nil {
-				sub.Error().
-					Msgf("couldn't get memberships for %s", user.Name)
-			}
-
-			for _, membership := range memberships {
-				group, _, err := client.GetGroup(membership.GroupID)
-				if err != nil {
-					sub.Error().
-						Msgf("couldn't get group with id %d", membership.GroupID)
-				}
-				if !excludeorgs[group.Name] {
-					repo.IncludeOrgs = append(repo.IncludeOrgs, group.Name)
-				}
-			}
-		}
-
-		if len(repo.IncludeOrgs) > 0 {
-			for _, org := range repo.IncludeOrgs {
-				query.Query = fmt.Sprintf("children of \"%s\"", org)
-
-				orgrepos, _, err := client.GetProjects(&query)
-				if err != nil {
-					sub.Error().
-						Msg(err.Error())
-				}
-
-				for _, r := range orgrepos {
-					if repo.Filter.ExcludeForks {
-						if r.ForkedFromID != 0 {
-							continue
-						}
-					}
-					urls, _, err := client.GetCloneUrl(r.ID)
-					if err != nil {
-						sub.Error().
-							Msg("couldn't get clone urls")
-						continue
-					}
-
-					repos = append(repos, types.Repo{
-						Name:        r.Name,
-						URL:         urls.HTTP,
-						SSHURL:      urls.SSH,
-						Token:       repo.Token,
-						Origin:      repo,
-						Owner:       org,
-						Hoster:      types.GetHost(repo.URL),
-						Description: r.Description,
-						Issues:      GetIssues(&r, client, repo, urls.HTTP),
-						NoTokenUser: true,
-					})
-				}
-			}
 		}
 	}
 
@@ -210,7 +257,6 @@ func GetOrCreate(destination types.GenRepo, repo types.Repo) (string, error) {
 	if destination.URL == "" {
 		destination.URL = "https://code.onedev.io/"
 	}
-	sub = logger.CreateSubLogger("stage", "onedev", "url", destination.URL)
 
 	if destination.Token != "" || destination.TokenFile != "" {
 		client = onedev.NewClient(destination.URL, onedev.SetToken(destination.GetToken()))
@@ -250,6 +296,9 @@ func GetOrCreate(destination types.GenRepo, repo types.Repo) (string, error) {
 			if err != nil {
 				return "", err
 			}
+			if destination.SSH {
+				return cloneUrls.SSH, nil
+			}
 			return cloneUrls.HTTP, nil
 		}
 	}
@@ -277,12 +326,16 @@ func GetOrCreate(destination types.GenRepo, repo types.Repo) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if destination.SSH {
+		return cloneUrls.SSH, nil
+	}
 
 	return cloneUrls.HTTP, nil
 }
 
 // GetIssues get issues
 func GetIssues(repo *onedev.Project, client *onedev.Client, conf types.GenRepo, repourl string) map[string]interface{} {
+	sub := logger.CreateSubLogger("stage", "onedev", "url", conf.URL)
 	issues := map[string]interface{}{}
 	if conf.Issues {
 		name := strings.TrimPrefix(repourl, conf.URL)

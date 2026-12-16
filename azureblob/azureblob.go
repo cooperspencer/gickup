@@ -10,13 +10,10 @@ import (
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob"
 	"github.com/cooperspencer/gickup/logger"
 	"github.com/cooperspencer/gickup/types"
-	"github.com/rs/zerolog"
 )
 
-var sub zerolog.Logger
-
 func NewAzureBlobClient(azureblob types.AzureBlob) (*azblob.Client, error) {
-	sub = logger.CreateSubLogger("stage", "azureblob", "container", azureblob.Container)
+	sub := logger.CreateSubLogger("stage", "azureblob", "container", azureblob.Container)
 
 	if azureblob.UseCliCredential {
 		// Use Azure CLI Credential
@@ -65,7 +62,11 @@ func UploadDirToBlobStorage(directory string, blobstorage types.AzureBlob, azure
 		defer file.Close()
 
 		// Upload the file to blob storage
-		blobName := filepath.ToSlash(path[len(directory)+1:]) // Blob name in container
+		relPath, err := filepath.Rel(directory, path)
+		if err != nil {
+			return err
+		}
+		blobName := filepath.ToSlash(relPath) // Blob name in container
 
 		_, err = azureblobclient.UploadFile(context.Background(), blobstorage.Container, blobName, file, &azblob.UploadFileOptions{})
 		if err != nil {
@@ -83,6 +84,7 @@ func UploadDirToBlobStorage(directory string, blobstorage types.AzureBlob, azure
 
 // DeleteObjectsNotInRepo deletes objects from the container that are not present in the repository
 func DeleteObjectsNotInRepo(directory string, blobdir string, blobstorage types.AzureBlob, azureblobclient *azblob.Client) error {
+	sub := logger.CreateSubLogger("stage", "azureblob", "container", blobstorage.Container)
 	blobprefix := blobdir + "/"
 
 	pager := azureblobclient.NewListBlobsFlatPager(blobstorage.Container, &azblob.ListBlobsFlatOptions{

@@ -55,3 +55,45 @@ func TestWarnDoesNotSetExitCode(t *testing.T) {
 		t.Fatalf("GetExitCode() after warn = %d, want 0", got)
 	}
 }
+
+func TestCreateLoggerHandlesFailedRollingFile(t *testing.T) {
+	t.Parallel()
+
+	blockingFile := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(blockingFile, []byte("x"), 0o600); err != nil {
+		t.Fatalf("write blocking file: %v", err)
+	}
+
+	l := CreateLogger(types.Logging{
+		FileLogging: types.FileLogging{
+			Dir:  filepath.Join(blockingFile, "subdir"),
+			File: "gickup.log",
+		},
+	})
+	// Must not panic even though NewRollingFile returned nil.
+	l.Info().Msg("hello")
+}
+
+//nolint:paralleltest // Mutates package-global exitcode and errorCount.
+func TestSilentLoggerStillFiresErrorHookAndTracksErrorCount(t *testing.T) {
+	ResetExitCode()
+
+	l := CreateLoggerWithOptions(types.Logging{}, zerolog.InfoLevel, true)
+	l.Info().Msg("ignored on stderr")
+	if got := GetErrorCount(); got != 0 {
+		t.Fatalf("GetErrorCount() after info = %d, want 0", got)
+	}
+
+	l.Error().Msg("boom")
+	if got := GetExitCode(); got != 1 {
+		t.Fatalf("GetExitCode() after silent error = %d, want 1", got)
+	}
+	if got := GetErrorCount(); got != 1 {
+		t.Fatalf("GetErrorCount() after 1st error = %d, want 1", got)
+	}
+
+	l.Error().Msg("boom 2")
+	if got := GetErrorCount(); got != 2 {
+		t.Fatalf("GetErrorCount() after 2nd error = %d, want 2", got)
+	}
+}

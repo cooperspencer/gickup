@@ -13,11 +13,8 @@ import (
 
 	"github.com/cooperspencer/gickup/logger"
 	"github.com/cooperspencer/gickup/types"
-	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 )
-
-var sub zerolog.Logger
 
 // perPage is the page size used when paginating the Opengist API.
 const perPage = 50
@@ -143,7 +140,7 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 		}
 
 		base := strings.TrimRight(repo.URL, "/")
-		sub = logger.CreateSubLogger("stage", "opengist", "url", base)
+		sub := logger.CreateSubLogger("stage", "opengist", "url", base)
 
 		token := repo.GetToken()
 		cl := &client{base: base, token: token, http: &http.Client{Timeout: 30 * time.Second}}

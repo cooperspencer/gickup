@@ -12,8 +12,6 @@ import (
 	"github.com/rs/zerolog"
 )
 
-var sub zerolog.Logger
-
 func getOrgVisibility(visibility string) gitea.VisibleType {
 	switch visibility {
 	case "public":
@@ -45,7 +43,7 @@ func Backup(r types.Repo, d types.GenRepo, dry bool) bool {
 	if d.URL == "" {
 		d.URL = "https://gitea.com/"
 	}
-	sub = logger.CreateSubLogger("stage", "gitea", "url", d.URL)
+	sub := logger.CreateSubLogger("stage", "gitea", "url", d.URL)
 	sub.Info().
 		Msgf("mirroring %s to %s", types.Blue(r.Name), d.URL)
 
@@ -77,7 +75,7 @@ func Backup(r types.Repo, d types.GenRepo, dry bool) bool {
 	}
 
 	if d.User != "" {
-		user, _, err = giteaclient.GetUserInfo(d.User)
+		targetUser, _, err := giteaclient.GetUserInfo(d.User)
 		if err != nil {
 			if d.CreateOrg {
 				org, _, err := giteaclient.CreateOrg(gitea.CreateOrgOption{
@@ -89,13 +87,17 @@ func Backup(r types.Repo, d types.GenRepo, dry bool) bool {
 						Msg(err.Error())
 					return false
 				}
-				user.ID = org.ID
-				user.UserName = org.UserName
+				user = &gitea.User{
+					ID:       org.ID,
+					UserName: org.UserName,
+				}
 			} else {
 				sub.Error().
 					Msg(err.Error())
 				return false
 			}
+		} else {
+			user = targetUser
 		}
 	}
 
@@ -119,12 +121,16 @@ func Backup(r types.Repo, d types.GenRepo, dry bool) bool {
 		}
 
 		if r.Token == "" {
+			authUser := r.Origin.Username
+			if authUser == "" {
+				authUser = r.Origin.User
+			}
 			opts = gitea.MigrateRepoOption{
 				RepoName:       r.Name,
 				RepoOwner:      user.UserName,
 				Mirror:         true,
 				CloneAddr:      r.URL,
-				AuthUsername:   r.Origin.User,
+				AuthUsername:   authUser,
 				AuthPassword:   r.Origin.Password,
 				Wiki:           r.Origin.Wiki,
 				Private:        repovisibility,
@@ -170,8 +176,8 @@ func Backup(r types.Repo, d types.GenRepo, dry bool) bool {
 			sub.Error().
 				Err(err).
 				Msgf("Couldn't update %s", types.Red(r.Name))
+			return false
 		}
-		return false
 	}
 
 	if repo.Mirror {
@@ -204,7 +210,7 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 		if repo.URL == "" {
 			repo.URL = "https://gitea.com"
 		}
-		sub = logger.CreateSubLogger("stage", "gitea", "url", repo.URL)
+		sub := logger.CreateSubLogger("stage", "gitea", "url", repo.URL)
 		err := repo.Filter.ParseDuration()
 		if err != nil {
 			sub.Warn().
@@ -231,6 +237,12 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 			client, err = gitea.NewClient(repo.URL)
 		}
 
+		if err != nil {
+			sub.Error().
+				Msg(err.Error())
+			continue
+		}
+
 		if token != "" && repo.User == "" {
 			user, _, err := client.GetMyUserInfo()
 			if err != nil {
@@ -241,21 +253,12 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 			repo.User = user.UserName
 		}
 
-		if err != nil {
-			sub.Error().
-				Msg(err.Error())
-			continue
-		}
-
 		for {
-			repos, status, err := client.ListUserRepos(repo.User, opt)
+			repos, _, err := client.ListUserRepos(repo.User, opt)
 			if err != nil {
 				sub.Error().
 					Msg(err.Error())
-				if status != nil && status.StatusCode == http.StatusNotFound {
-					break
-				}
-				continue
+				break
 			}
 			if len(repos) == 0 {
 				break
@@ -341,7 +344,7 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 					Issues:      GetIssues(r, client, repo),
 					NoTokenUser: true,
 				})
-				if r.HasWiki && repo.Wiki && types.StatRemote(r.CloneURL, r.SSHURL, repo) {
+				if r.HasWiki && repo.Wiki && types.StatRemoteWithToken(r.CloneURL, r.SSHURL, token, repo) {
 					repos = append(repos, types.Repo{
 						Name:        r.Name + ".wiki",
 						URL:         types.DotGitRx.ReplaceAllString(r.CloneURL, ".wiki.git"),
@@ -373,7 +376,7 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 					Issues:      GetIssues(r, client, repo),
 					NoTokenUser: true,
 				})
-				if r.HasWiki && repo.Wiki && types.StatRemote(r.CloneURL, r.SSHURL, repo) {
+				if r.HasWiki && repo.Wiki && types.StatRemoteWithToken(r.CloneURL, r.SSHURL, token, repo) {
 					repos = append(repos, types.Repo{
 						Name:        r.Name + ".wiki",
 						URL:         types.DotGitRx.ReplaceAllString(r.CloneURL, ".wiki.git"),
@@ -411,22 +414,15 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 			if excludeorgs[org.UserName] {
 				continue
 			}
+			if len(includeorgs) > 0 && !includeorgs[org.UserName] {
+				continue
+			}
 			for {
-				if len(includeorgs) > 0 {
-					if includeorgs[org.UserName] {
-						o := getOrgRepos(client, org, orgopt, repo)
-						if len(o) == 0 {
-							break
-						}
-						orgrepos = append(orgrepos, o...)
-					}
-				} else {
-					o := getOrgRepos(client, org, orgopt, repo)
-					if len(o) == 0 {
-						break
-					}
-					orgrepos = append(orgrepos, o...)
+				o := getOrgRepos(client, org, orgopt, repo, sub)
+				if len(o) == 0 {
+					break
 				}
+				orgrepos = append(orgrepos, o...)
 				orgopt.Page++
 			}
 		}
@@ -488,7 +484,7 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 					Issues:      GetIssues(r, client, repo),
 					NoTokenUser: true,
 				})
-				if r.HasWiki && repo.Wiki && types.StatRemote(r.CloneURL, r.SSHURL, repo) {
+				if r.HasWiki && repo.Wiki && types.StatRemoteWithToken(r.CloneURL, r.SSHURL, token, repo) {
 					repos = append(repos, types.Repo{
 						Name:        r.Name + ".wiki",
 						URL:         types.DotGitRx.ReplaceAllString(r.CloneURL, ".wiki.git"),
@@ -520,7 +516,7 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 					Issues:      GetIssues(r, client, repo),
 					NoTokenUser: true,
 				})
-				if r.HasWiki && repo.Wiki && types.StatRemote(r.CloneURL, r.SSHURL, repo) {
+				if r.HasWiki && repo.Wiki && types.StatRemoteWithToken(r.CloneURL, r.SSHURL, token, repo) {
 					repos = append(repos, types.Repo{
 						Name:        r.Name + ".wiki",
 						URL:         types.DotGitRx.ReplaceAllString(r.CloneURL, ".wiki.git"),
@@ -542,7 +538,7 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 }
 
 func getOrgRepos(client *gitea.Client, org *gitea.Organization,
-	orgopt gitea.ListOptions, repo types.GenRepo,
+	orgopt gitea.ListOptions, repo types.GenRepo, sub zerolog.Logger,
 ) []*gitea.Repository {
 	o, _, err := client.ListOrgRepos(org.UserName,
 		gitea.ListOrgReposOptions{ListOptions: orgopt})
@@ -555,6 +551,7 @@ func getOrgRepos(client *gitea.Client, org *gitea.Organization,
 
 // GetIssues get issues
 func GetIssues(repo *gitea.Repository, client *gitea.Client, conf types.GenRepo) map[string]interface{} {
+	sub := logger.CreateSubLogger("stage", "gitea", "url", conf.URL)
 	issues := map[string]interface{}{}
 	if conf.Issues {
 		listOptions := gitea.ListIssueOption{State: gitea.StateAll, ListOptions: gitea.ListOptions{PageSize: 100}}
@@ -595,7 +592,6 @@ func GetOrCreate(destination types.GenRepo, repo types.Repo) (string, error) {
 	if destination.URL == "" {
 		destination.URL = "https://gitea.com/"
 	}
-	sub = logger.CreateSubLogger("stage", "gitea", "url", destination.URL)
 
 	giteaclient, err := gitea.NewClient(destination.URL, gitea.SetToken(destination.GetToken()))
 	if err != nil {
@@ -613,7 +609,7 @@ func GetOrCreate(destination types.GenRepo, repo types.Repo) (string, error) {
 	}
 
 	if destination.User != "" {
-		user, _, err = giteaclient.GetUserInfo(destination.User)
+		targetUser, _, err := giteaclient.GetUserInfo(destination.User)
 		if err != nil {
 			if destination.CreateOrg {
 				org, _, err := giteaclient.CreateOrg(gitea.CreateOrgOption{
@@ -623,11 +619,15 @@ func GetOrCreate(destination types.GenRepo, repo types.Repo) (string, error) {
 				if err != nil {
 					return "", err
 				}
-				user.ID = org.ID
-				user.UserName = org.UserName
+				user = &gitea.User{
+					ID:       org.ID,
+					UserName: org.UserName,
+				}
 			} else {
 				return "", err
 			}
+		} else {
+			user = targetUser
 		}
 	}
 
@@ -650,6 +650,10 @@ func GetOrCreate(destination types.GenRepo, repo types.Repo) (string, error) {
 				return "", err
 			}
 		}
+	}
+
+	if destination.SSH {
+		return r.SSHURL, nil
 	}
 
 	return r.CloneURL, nil

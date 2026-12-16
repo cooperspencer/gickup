@@ -68,7 +68,7 @@ type Radicle struct {
 // Local TODO.
 type Local struct {
 	Bare       bool   `yaml:"bare"`
-	Mirror     bool   `yaml:"mirror" default:"false"`
+	Mirror     bool   `yaml:"mirror"`
 	Path       string `yaml:"path"`
 	Structured bool   `yaml:"structured"`
 	Zip        bool   `yaml:"zip"`
@@ -425,7 +425,7 @@ func resolveToken(tokenString string, tokenFile string) (string, error) {
 			Str("path", tokenFile).
 			Msg("Read token file")
 
-		tokenData := strings.ReplaceAll(string(data), "\n", "")
+		tokenData := strings.NewReplacer("\r", "", "\n", "").Replace(string(data))
 
 		return tokenData, nil
 	}
@@ -512,11 +512,17 @@ func (s *Site) GetValues(rawURL string) error {
 		return nil
 	}
 
-	userurl := strings.Split(rawURL, "@")
-	s.User = userurl[0]
+	userPart, hostPart, ok := strings.Cut(rawURL, "@")
+	if !ok || userPart == "" || hostPart == "" {
+		return fmt.Errorf("invalid ssh url %q", rawURL)
+	}
+	s.User = userPart
 
-	urlport := strings.Split(userurl[1], ":")
-	s.URL = urlport[0]
+	host, _, _ := strings.Cut(hostPart, ":")
+	if host == "" {
+		return fmt.Errorf("invalid ssh url %q: missing host", rawURL)
+	}
+	s.URL = host
 	s.Port = 22
 
 	return nil
@@ -556,8 +562,13 @@ func statRemoteSSH(sshURL string, repo GenRepo) (string, transport.AuthMethod, e
 	return url, auth, err
 }
 
-// StatRemote TODO.
+// StatRemote checks whether the wiki remote exists, resolving repo's token.
 func StatRemote(remoteURL, sshURL string, repo GenRepo) bool {
+	return StatRemoteWithToken(remoteURL, sshURL, repo.GetToken(), repo)
+}
+
+// StatRemoteWithToken checks whether the wiki remote exists using an already-resolved token.
+func StatRemoteWithToken(remoteURL, sshURL, token string, repo GenRepo) bool {
 	var (
 		url  string
 		auth transport.AuthMethod
@@ -571,10 +582,10 @@ func StatRemote(remoteURL, sshURL string, repo GenRepo) bool {
 		}
 	} else {
 		url = DotGitRx.ReplaceAllString(remoteURL, ".wiki.git")
-		if repo.Token != "" {
+		if token != "" {
 			auth = &http.BasicAuth{
-				Username: "xyz",
-				Password: repo.Token,
+				Username: "x-access-token",
+				Password: token,
 			}
 		} else if repo.Username != "" && repo.Password != "" {
 			auth = &http.BasicAuth{
@@ -597,7 +608,7 @@ func StatRemote(remoteURL, sshURL string, repo GenRepo) bool {
 type S3Repo struct {
 	Bucket           string  `yaml:"bucket"`
 	Endpoint         string  `yaml:"endpoint"`
-	UseStaticCreds   bool    `yaml:"use_static_creds" default:"true"`
+	UseStaticCreds   bool    `yaml:"use_static_creds"`
 	AccessKey        string  `yaml:"accesskey"`
 	SecretKey        string  `yaml:"secretkey"`
 	Token            string  `yaml:"token"`

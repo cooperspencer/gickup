@@ -280,7 +280,7 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 		}
 
 		if len(repositories) == 0 {
-			sub.Error().Msgf("couldn't find any repositories for user %s", repo.User)
+			sub.Warn().Msgf("couldn't find any repositories for user %s", repo.User)
 			continue
 		}
 

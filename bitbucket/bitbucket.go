@@ -2,16 +2,48 @@ package bitbucket
 
 import (
 	"net/url"
-	"os"
+	"strings"
 	"time"
 
 	"github.com/cooperspencer/gickup/logger"
 	"github.com/cooperspencer/gickup/types"
 	"github.com/ktrysmt/go-bitbucket"
-	"github.com/rs/zerolog"
 )
 
-var sub zerolog.Logger
+func extractCloneURLs(links map[string]interface{}) (string, string) {
+	cloneLinks, _ := links["clone"].([]interface{})
+	var httpURL, sshURL string
+	for _, raw := range cloneLinks {
+		link, ok := raw.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		href, ok := link["href"].(string)
+		if !ok || href == "" {
+			continue
+		}
+		name, _ := link["name"].(string)
+		switch strings.ToLower(name) {
+		case "https", "http":
+			if httpURL == "" {
+				httpURL = href
+			}
+		case "ssh":
+			if sshURL == "" {
+				sshURL = href
+			}
+		default:
+			if strings.HasPrefix(href, "http://") || strings.HasPrefix(href, "https://") {
+				if httpURL == "" {
+					httpURL = href
+				}
+			} else if sshURL == "" {
+				sshURL = href
+			}
+		}
+	}
+	return httpURL, sshURL
+}
 
 // Get TODO.
 func Get(conf *types.Conf) ([]types.Repo, bool) {
@@ -36,24 +68,25 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 		includeorgs := types.GetMap(repo.IncludeOrgs)
 		excludeorgs := types.GetMap(repo.ExcludeOrgs)
 
-		client, err := bitbucket.NewBasicAuth(repo.Email, repo.Password)
-
 		if repo.URL == "" {
 			repo.URL = bitbucket.DEFAULT_BITBUCKET_API_BASE_URL
-			sub = logger.CreateSubLogger("stage", "bitbucket", "url", repo.URL)
-		} else {
+		}
+		sub := logger.CreateSubLogger("stage", "bitbucket", "url", repo.URL)
+
+		client, err := bitbucket.NewBasicAuth(repo.Email, repo.Password)
+		if err != nil {
+			sub.Error().Err(err).Msg("issues creating basic auth")
+			continue
+		}
+
+		if repo.URL != bitbucket.DEFAULT_BITBUCKET_API_BASE_URL {
 			bitbucketURL, err := url.Parse(repo.URL)
-			sub = logger.CreateSubLogger("stage", "bitbucket", "url", repo.URL)
 			if err != nil {
 				sub.Error().
 					Msg(err.Error())
 				continue
 			}
 			client.SetApiBaseURL(*bitbucketURL)
-		}
-
-		if err != nil {
-			sub.Error().Err(err).Msg("issues creating basic auth")
 		}
 
 		err = repo.Filter.ParseDuration()
@@ -97,18 +130,16 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 				}
 			}
 		} else {
-			sub.Error().Msgf("Exiting due to error fetching Bitbucket workspace repositories: %s", err.Error())
-			os.Exit(1)
+			sub.Error().Msgf("error fetching Bitbucket workspace repositories: %s", err.Error())
+			continue
 		}
 
 		for _, r := range repositories {
-			cloneLinks, _ := r.Links["clone"].([]interface{})
-			if len(cloneLinks) > 0 {
-				if firstLink, ok := cloneLinks[0].(map[string]interface{}); ok {
-					if href, ok2 := firstLink["href"].(string); ok2 {
-						sub.Debug().Msg(href)
-					}
-				}
+			httpURL, sshURL := extractCloneURLs(r.Links)
+			if httpURL != "" {
+				sub.Debug().Msg(httpURL)
+			} else if sshURL != "" {
+				sub.Debug().Msg(sshURL)
 			}
 			user := repo.User
 			if r.Owner != nil {
@@ -125,7 +156,7 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 				}
 			}
 
-			if time.Since(*r.UpdatedOnTime) > repo.Filter.LastActivityDuration && repo.Filter.LastActivityDuration != 0 {
+			if r.UpdatedOnTime != nil && time.Since(*r.UpdatedOnTime) > repo.Filter.LastActivityDuration && repo.Filter.LastActivityDuration != 0 {
 				continue
 			}
 
@@ -141,8 +172,8 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 			if include[r.Name] {
 				repos = append(repos, types.Repo{
 					Name:        r.Name,
-					URL:         r.Links["clone"].([]interface{})[0].(map[string]interface{})["href"].(string),
-					SSHURL:      r.Links["clone"].([]interface{})[1].(map[string]interface{})["href"].(string),
+					URL:         httpURL,
+					SSHURL:      sshURL,
 					Token:       repo.Token,
 					Origin:      origin,
 					Owner:       user,
@@ -157,8 +188,8 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 			if len(include) == 0 {
 				repos = append(repos, types.Repo{
 					Name:        r.Name,
-					URL:         r.Links["clone"].([]interface{})[0].(map[string]interface{})["href"].(string),
-					SSHURL:      r.Links["clone"].([]interface{})[1].(map[string]interface{})["href"].(string),
+					URL:         httpURL,
+					SSHURL:      sshURL,
 					Token:       repo.Token,
 					Origin:      origin,
 					Owner:       user,

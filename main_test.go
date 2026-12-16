@@ -1,9 +1,17 @@
 package main
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/cooperspencer/gickup/types"
+	"github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5/plumbing/object"
 )
 
 func TestTildeReplacement_NoAction(t *testing.T) {
@@ -339,5 +347,172 @@ func TestReadConfigFile_S3UseStaticCredsAbsentSkipsKeyResolution(t *testing.T) {
 	// When UseStaticCreds is false (zero value), backup() skips key resolution entirely
 	if s3.UseStaticCreds {
 		t.Fatal("expected UseStaticCreds to be false when absent from config")
+	}
+}
+
+func TestReadConfigFileWithErrHandlesEmptyAndInvalidFiles(t *testing.T) {
+	t.Parallel()
+
+	emptyPath := t.TempDir() + "/empty.yml"
+	if err := os.WriteFile(emptyPath, []byte("\n---\n"), 0o600); err != nil {
+		t.Fatalf("write empty config: %v", err)
+	}
+	confs, err := readConfigFileWithErr(emptyPath)
+	if err != nil {
+		t.Fatalf("readConfigFileWithErr(empty) error = %v", err)
+	}
+	if len(confs) != 0 {
+		t.Fatalf("expected 0 configs for empty file, got %d", len(confs))
+	}
+
+	badPath := t.TempDir() + "/bad.yml"
+	if err := os.WriteFile(badPath, []byte(":\n  - [invalid"), 0o600); err != nil {
+		t.Fatalf("write invalid config: %v", err)
+	}
+	if _, err := readConfigFileWithErr(badPath); err == nil {
+		t.Fatal("expected error for malformed YAML")
+	}
+
+	if _, err := readConfigFileWithErr(t.TempDir() + "/does-not-exist.yml"); err == nil {
+		t.Fatal("expected error for missing config file")
+	}
+}
+
+func TestRunBackupDoesNotMutatePushConfigEnvVarNames(t *testing.T) {
+	const envKey = "TEST_GICKUP_NTFY_ENV"
+	t.Setenv(envKey, "resolved-secret-value")
+
+	var gotAuth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	conf := &types.Conf{
+		Metrics: types.Metrics{
+			PushConfigs: types.PushConfigs{
+				Ntfy: []*types.PushConfig{{
+					Url:   srv.URL,
+					Token: envKey,
+				}},
+			},
+		},
+	}
+
+	runBackup(conf, 0)
+
+	if gotAuth != "Bearer resolved-secret-value" {
+		t.Fatalf("ntfy Authorization = %q, want Bearer resolved-secret-value", gotAuth)
+	}
+	if conf.Metrics.PushConfigs.Ntfy[0].Token != envKey {
+		t.Fatalf("PushConfig.Token was mutated to %q, want original env var name", conf.Metrics.PushConfigs.Ntfy[0].Token)
+	}
+}
+
+//nolint:paralleltest // Calls backup which writes to global metrics.
+func TestBackupDoesNotMutateRepoNameAcrossMultipleWebDAVDestinations(t *testing.T) {
+	sourceDir := t.TempDir()
+	repo, err := git.PlainInit(sourceDir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sourceDir, "README.md"), []byte("hi\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wt, err := repo.Worktree()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := wt.Add("README.md"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := wt.Commit("init", &git.CommitOptions{
+		Author: &object.Signature{Name: "t", Email: "t@example.com", When: time.Now()},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var uploadedPaths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut || r.Method == "MKCOL" {
+			if r.Method == http.MethodPut {
+				uploadedPaths = append(uploadedPaths, r.URL.Path)
+			}
+			w.WriteHeader(http.StatusCreated)
+			return
+		}
+		if r.Method == "PROPFIND" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	backup([]types.Repo{{
+		Name:   "demo",
+		URL:    sourceDir,
+		Owner:  "alice",
+		Hoster: "example.com",
+	}}, &types.Conf{
+		Destination: types.Destination{
+			WebDAV: []types.WebDAVRepo{
+				{Url: srv.URL, Path: "dest1", Structured: true, DateCreateDir: true},
+				{Url: srv.URL, Path: "dest2", Structured: true, DateCreateDir: true},
+			},
+		},
+	})
+
+	foundDest1, foundDest2 := false, false
+	for _, p := range uploadedPaths {
+		if strings.Contains(p, "example.com/alice/example.com/alice") {
+			t.Fatalf("repo name was double-prefixed across destinations: %s", p)
+		}
+		if strings.HasPrefix(p, "/dest1/") && strings.Contains(p, "/example.com/alice/demo/") {
+			foundDest1 = true
+		}
+		if strings.HasPrefix(p, "/dest2/") && strings.Contains(p, "/example.com/alice/demo/") {
+			foundDest2 = true
+		}
+	}
+	if !foundDest1 || !foundDest2 {
+		t.Fatalf("expected uploads to both dest1 and dest2 with clean structured paths, got %v", uploadedPaths)
+	}
+}
+
+func TestInheritMetricsCopiesHeartbeatAndPushConfigs(t *testing.T) {
+	t.Parallel()
+
+	primary := &types.Conf{
+		Metrics: types.Metrics{
+			Heartbeat: types.HeartbeatConfig{
+				URLs:        []string{"https://hc.example/ok"},
+				FailureURLs: []string{"https://hc.example/fail"},
+			},
+			PushConfigs: types.PushConfigs{
+				Ntfy: []*types.PushConfig{{Url: "https://ntfy.example/topic", Token: "tok"}},
+			},
+		},
+	}
+	secondary := &types.Conf{}
+	inheritMetrics(secondary, primary)
+
+	if len(secondary.Metrics.Heartbeat.URLs) != 1 || len(secondary.Metrics.Heartbeat.FailureURLs) != 1 {
+		t.Fatalf("expected heartbeat inheritance, got %+v", secondary.Metrics.Heartbeat)
+	}
+	if len(secondary.Metrics.PushConfigs.Ntfy) != 1 {
+		t.Fatalf("expected push config inheritance, got %+v", secondary.Metrics.PushConfigs)
+	}
+}
+
+func TestIsWikiRepo(t *testing.T) {
+	t.Parallel()
+
+	if !isWikiRepo("demo.wiki") || !isWikiRepo("demo-docs") {
+		t.Fatal("expected .wiki and -docs to be recognized as wiki repos")
+	}
+	if isWikiRepo("demo") {
+		t.Fatal("did not expect plain repo name to be treated as wiki")
 	}
 }

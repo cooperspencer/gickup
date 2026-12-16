@@ -56,3 +56,20 @@ func TestSendCallsFailureURLsOnFailure(t *testing.T) {
 		t.Fatalf("failureHits = %d, want 1", got)
 	}
 }
+
+func TestSendHandlesNon2xxStatus(t *testing.T) {
+	t.Parallel()
+
+	var hits int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		atomic.AddInt32(&hits, 1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer server.Close()
+
+	Send(types.HeartbeatConfig{URLs: []string{server.URL}}, true)
+
+	if got := atomic.LoadInt32(&hits); got != 1 {
+		t.Fatalf("hits = %d, want 1", got)
+	}
+}

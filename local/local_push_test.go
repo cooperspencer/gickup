@@ -88,3 +88,20 @@ func TestCreateRemotePushUsesProvidedToken(t *testing.T) {
 		}
 	}
 }
+
+//nolint:paralleltest // CreateRemotePush assigns the package-level logger.
+func TestCreateRemotePushEmptyRepoAndInvalidSSHDoNotPanicOrExit(t *testing.T) {
+	dir := t.TempDir()
+	repo, err := git.PlainInit(dir, false)
+	if err != nil {
+		t.Fatalf("git.PlainInit() error = %v", err)
+	}
+
+	if err := CreateRemotePush(repo, types.GenRepo{}, "https://example.com/org/repo.git", "tok", false); err == nil {
+		t.Fatal("expected error pushing unborn/empty repo")
+	}
+
+	if err := CreateRemotePush(repo, types.GenRepo{SSH: true}, "https://example.com/org/repo.git", "", false); err == nil {
+		t.Fatal("expected error for invalid SSH URL")
+	}
+}

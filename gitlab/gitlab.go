@@ -14,7 +14,7 @@ import (
 	gitlab "gitlab.com/gitlab-org/api/client-go"
 )
 
-var sub zerolog.Logger
+var issueRetryDelay = 5 * time.Second
 
 func getRepoVisibility(visibility string, private bool) gitlab.VisibilityValue {
 	switch strings.ToLower(strings.TrimSpace(visibility)) {
@@ -41,7 +41,7 @@ func Backup(r types.Repo, d types.GenRepo, dry bool) bool {
 	} else {
 		gitlabclient, err = gitlab.NewClient(token, gitlab.WithBaseURL(d.URL))
 	}
-	sub = logger.CreateSubLogger("stage", "gitlab", "url", d.URL)
+	sub := logger.CreateSubLogger("stage", "gitlab", "url", d.URL)
 
 	if err != nil {
 		sub.Error().
@@ -113,7 +113,7 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 			repo.URL = "https://gitlab.com"
 		}
 		err := repo.Filter.ParseDuration()
-		sub = logger.CreateSubLogger("stage", "gitlab", "url", repo.URL)
+		sub := logger.CreateSubLogger("stage", "gitlab", "url", repo.URL)
 		if err != nil {
 			sub.Warn().
 				Msg(err.Error())
@@ -155,7 +155,7 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 		}
 		if len(users) == 0 {
 			sub.Error().Msgf("couldn't find user %s", repo.User)
-			break
+			continue
 		}
 
 		opt.PerPage = 50
@@ -208,7 +208,11 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 		includeorgs := types.GetMap(repo.IncludeOrgs)
 		exclude := types.GetMap(repo.Exclude)
 		excludeorgs := types.GetMap(repo.ExcludeOrgs)
-		languages := types.GetMap(repo.Filter.Languages)
+		lowerLanguages := make([]string, len(repo.Filter.Languages))
+		for i, lang := range repo.Filter.Languages {
+			lowerLanguages[i] = strings.ToLower(lang)
+		}
+		languages := types.GetMap(lowerLanguages)
 
 		for _, org := range repo.IncludeOrgs {
 			group, _, err := client.Groups.GetGroup(org, &gitlab.GetGroupOptions{})
@@ -292,7 +296,7 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 				if r.StarCount < int64(repo.Filter.Stars) {
 					continue
 				}
-				if time.Since(*r.LastActivityAt) > repo.Filter.LastActivityDuration && repo.Filter.LastActivityDuration != 0 {
+				if r.LastActivityAt != nil && time.Since(*r.LastActivityAt) > repo.Filter.LastActivityDuration && repo.Filter.LastActivityDuration != 0 {
 					continue
 				}
 				if exclude[r.Name] {
@@ -302,6 +306,7 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 					continue
 				}
 				if include[r.Name] {
+					inSlice[r.PathWithNamespace] = true
 					if r.RepositoryAccessLevel != gitlab.DisabledAccessControl {
 						repos = append(repos, types.Repo{
 							Name:        r.Path,
@@ -318,7 +323,7 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 					}
 
 					if r.WikiEnabled && repo.Wiki {
-						if activeWiki(r, client, repo) {
+						if activeWiki(r, client, repo, sub) {
 							httpURLToRepo := types.DotGitRx.ReplaceAllString(r.HTTPURLToRepo, ".wiki.git")
 							sshURLToRepo := types.DotGitRx.ReplaceAllString(r.SSHURLToRepo, ".wiki.git")
 							repos = append(repos, types.Repo{
@@ -338,6 +343,9 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 					continue
 				}
 				if len(include) == 0 {
+					if len(includeorgs) > 0 && r.Namespace != nil && r.Namespace.Kind == "group" && !includeorgs[r.Namespace.FullPath] {
+						continue
+					}
 					if r.RepositoryAccessLevel != gitlab.DisabledAccessControl {
 						repos = append(repos, types.Repo{
 							Name:        r.Path,
@@ -354,7 +362,7 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 					}
 
 					if r.WikiEnabled && repo.Wiki {
-						if activeWiki(r, client, repo) {
+						if activeWiki(r, client, repo, sub) {
 							httpURLToRepo := types.DotGitRx.ReplaceAllString(r.HTTPURLToRepo, ".wiki.git")
 							sshURLToRepo := types.DotGitRx.ReplaceAllString(r.SSHURLToRepo, ".wiki.git")
 							repos = append(repos, types.Repo{
@@ -461,7 +469,7 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 						if r.StarCount < int64(repo.Filter.Stars) {
 							continue
 						}
-						if time.Since(*r.LastActivityAt) > repo.Filter.LastActivityDuration && repo.Filter.LastActivityDuration != 0 {
+						if r.LastActivityAt != nil && time.Since(*r.LastActivityAt) > repo.Filter.LastActivityDuration && repo.Filter.LastActivityDuration != 0 {
 							continue
 						}
 
@@ -472,6 +480,7 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 							continue
 						}
 						if include[r.Name] {
+							inSlice[r.PathWithNamespace] = true
 							if r.RepositoryAccessLevel != gitlab.DisabledAccessControl {
 								repos = append(repos, types.Repo{
 									Name:        r.Path,
@@ -488,7 +497,7 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 							}
 
 							if r.WikiEnabled && repo.Wiki {
-								if activeWiki(r, client, repo) {
+								if activeWiki(r, client, repo, sub) {
 									httpURLToRepo := types.DotGitRx.ReplaceAllString(r.HTTPURLToRepo, ".wiki.git")
 									sshURLToRepo := types.DotGitRx.ReplaceAllString(r.SSHURLToRepo, ".wiki.git")
 									repos = append(repos, types.Repo{
@@ -525,7 +534,7 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 								}
 
 								if r.WikiEnabled && repo.Wiki {
-									if activeWiki(r, client, repo) {
+									if activeWiki(r, client, repo, sub) {
 										httpURLToRepo := types.DotGitRx.ReplaceAllString(r.HTTPURLToRepo, ".wiki.git")
 										sshURLToRepo := types.DotGitRx.ReplaceAllString(r.SSHURLToRepo, ".wiki.git")
 										repos = append(repos, types.Repo{
@@ -553,7 +562,7 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 	return repos, ran
 }
 
-func activeWiki(r *gitlab.Project, client *gitlab.Client, _ types.GenRepo) bool {
+func activeWiki(r *gitlab.Project, client *gitlab.Client, _ types.GenRepo, sub zerolog.Logger) bool {
 	wikilistoptions := &gitlab.ListWikisOptions{
 		WithContent: gitlab.Ptr(true),
 	}
@@ -569,6 +578,7 @@ func activeWiki(r *gitlab.Project, client *gitlab.Client, _ types.GenRepo) bool 
 
 // GetIssues get issues
 func GetIssues(repo *gitlab.Project, client *gitlab.Client, conf types.GenRepo) map[string]interface{} {
+	sub := logger.CreateSubLogger("stage", "gitlab", "url", conf.URL)
 	issues := map[string]interface{}{}
 	if conf.Issues {
 		listOptions := &gitlab.ListProjectIssuesOptions{ListOptions: gitlab.ListOptions{PerPage: 100}}
@@ -576,13 +586,13 @@ func GetIssues(repo *gitlab.Project, client *gitlab.Client, conf types.GenRepo) 
 		for {
 			i, response, err := client.Issues.ListProjectIssues(repo.ID, listOptions)
 			if err != nil {
-				if response.StatusCode == http.StatusForbidden {
+				if response != nil && response.StatusCode == http.StatusForbidden {
 					sub.Error().Err(err).Str("repo", repo.Name).Msg("can't fetch issues")
 					return issues
 				}
 				if errorcount < 5 {
 					sub.Warn().Err(err).Str("repo", repo.Name).Msg("can't fetch issues")
-					time.Sleep(5 * time.Second)
+					time.Sleep(issueRetryDelay)
 					errorcount++
 				} else {
 					return issues
@@ -606,8 +616,6 @@ func GetIssues(repo *gitlab.Project, client *gitlab.Client, conf types.GenRepo) 
 func GetOrCreate(destination types.GenRepo, repo types.Repo) (string, error) {
 	visibility := getRepoVisibility(destination.Visibility.Repositories, repo.Private)
 
-	sub = logger.CreateSubLogger("stage", "gitlab", "url", destination.URL)
-
 	token := destination.GetToken()
 	client, err := gitlab.NewClient(token, gitlab.WithBaseURL(destination.URL))
 	if err != nil {
@@ -625,6 +633,9 @@ func GetOrCreate(destination types.GenRepo, repo types.Repo) (string, error) {
 	fullPath := fmt.Sprintf("%s/%s", targetNamespace, repo.Name)
 	existingProject, _, err := client.Projects.GetProject(fullPath, &gitlab.GetProjectOptions{})
 	if err == nil && existingProject != nil {
+		if destination.SSH {
+			return existingProject.SSHURLToRepo, nil
+		}
 		return existingProject.HTTPURLToRepo, nil
 	}
 
@@ -649,6 +660,10 @@ func GetOrCreate(destination types.GenRepo, repo types.Repo) (string, error) {
 	r, _, err := client.Projects.CreateProject(&opts)
 	if err != nil {
 		return "", err
+	}
+
+	if destination.SSH {
+		return r.SSHURLToRepo, nil
 	}
 
 	return r.HTTPURLToRepo, nil

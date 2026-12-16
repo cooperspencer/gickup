@@ -22,7 +22,7 @@ var CountDestinationsConfigured = promauto.NewGauge(prometheus.GaugeOpts{
 
 var CountReposDiscovered = promauto.NewGaugeVec(prometheus.GaugeOpts{
 	Name: "gickup_repos_discovered",
-	Help: "The count of sources configured",
+	Help: "The count of repositories discovered",
 }, []string{"source_name", "config_number"})
 
 var JobsComplete = promauto.NewCounter(prometheus.CounterOpts{

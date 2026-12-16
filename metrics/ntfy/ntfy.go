@@ -6,9 +6,12 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/cooperspencer/gickup/types"
 )
+
+var httpClient = &http.Client{Timeout: 30 * time.Second}
 
 func Notify(title, msg string, config types.PushConfig) error {
 	url := config.Url
@@ -35,7 +38,7 @@ func Notify(title, msg string, config types.PushConfig) error {
 		return fmt.Errorf("neither user, password and token are set")
 	}
 
-	res, err := http.DefaultClient.Do(req)
+	res, err := httpClient.Do(req)
 	if err != nil {
 		return err
 	}

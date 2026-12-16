@@ -7,10 +7,7 @@ import (
 	"github.com/cooperspencer/gickup/logger"
 	"github.com/cooperspencer/gickup/types"
 	"github.com/gogs/go-gogs-client"
-	"github.com/rs/zerolog"
 )
-
-var sub zerolog.Logger
 
 func getRepoVisibility(visibility string, private bool) bool {
 	switch visibility {
@@ -26,7 +23,7 @@ func getRepoVisibility(visibility string, private bool) bool {
 // Backup TODO.
 func Backup(r types.Repo, d types.GenRepo, dry bool) bool {
 	repovisibility := getRepoVisibility(d.Visibility.Repositories, r.Private)
-	sub = logger.CreateSubLogger("stage", "gogs", "url", d.URL)
+	sub := logger.CreateSubLogger("stage", "gogs", "url", d.URL)
 	sub.Info().
 		Msgf("mirroring %s to %s", types.Blue(r.Name), d.URL)
 
@@ -44,7 +41,7 @@ func Backup(r types.Repo, d types.GenRepo, dry bool) bool {
 	}
 
 	if d.User != "" {
-		user, err = gogsclient.GetUserInfo(d.User)
+		targetUser, err := gogsclient.GetUserInfo(d.User)
 		if err != nil {
 			if d.CreateOrg {
 				org, err := gogsclient.CreateOrg(gogs.CreateOrgOption{
@@ -55,13 +52,17 @@ func Backup(r types.Repo, d types.GenRepo, dry bool) bool {
 						Msg(err.Error())
 					return false
 				}
-				user.ID = org.ID
-				user.UserName = org.UserName
+				user = &gogs.User{
+					ID:       org.ID,
+					UserName: org.UserName,
+				}
 			} else {
 				sub.Error().
 					Msg(err.Error())
 				return false
 			}
+		} else {
+			user = targetUser
 		}
 	}
 
@@ -82,12 +83,16 @@ func Backup(r types.Repo, d types.GenRepo, dry bool) bool {
 		}
 
 		if r.Token == "" {
+			authUser := r.Origin.Username
+			if authUser == "" {
+				authUser = r.Origin.User
+			}
 			opts = gogs.MigrateRepoOption{
 				RepoName:     r.Name,
 				UID:          int(user.ID),
 				Mirror:       true,
 				CloneAddr:    r.URL,
-				AuthUsername: r.Origin.User,
+				AuthUsername: authUser,
 				AuthPassword: r.Origin.Password,
 				Private:      repovisibility,
 				Description:  r.Description,
@@ -134,7 +139,7 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 	ran := false
 	repos := []types.Repo{}
 	for _, repo := range conf.Source.Gogs {
-		sub = logger.CreateSubLogger("stage", "gogs", "url", repo.URL)
+		sub := logger.CreateSubLogger("stage", "gogs", "url", repo.URL)
 		err := repo.Filter.ParseDuration()
 		if err != nil {
 			sub.Warn().
@@ -169,7 +174,39 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 		exclude := types.GetMap(repo.Exclude)
 		excludeorgs := types.GetMap(repo.ExcludeOrgs)
 
+		var orgs []*gogs.Organization
+		if repo.User == "" {
+			orgs, err = client.ListMyOrgs()
+		} else {
+			orgs, err = client.ListUserOrgs(repo.User)
+		}
+		if err != nil {
+			sub.Error().
+				Msg(err.Error())
+		}
+
+		orgNames := map[string]bool{}
+		for _, org := range orgs {
+			orgNames[org.UserName] = true
+		}
+
+		seen := map[string]bool{}
 		for _, r := range gogsrepos {
+			repoKey := r.Owner.UserName + "/" + r.Name
+			if seen[repoKey] {
+				continue
+			}
+			// ListMyRepos in Gogs also returns org repositories; apply org filters to them.
+			if orgNames[r.Owner.UserName] {
+				if excludeorgs[r.Owner.UserName] {
+					continue
+				}
+				if len(includeorgs) > 0 && !includeorgs[r.Owner.UserName] {
+					continue
+				}
+			}
+			seen[repoKey] = true
+
 			sub.Debug().Msg(r.HTMLURL)
 			if repo.Filter.ExcludeForks {
 				if r.Fork {
@@ -250,54 +287,28 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 			}
 		}
 
-		var orgs []*gogs.Organization
-
-		if repo.User == "" {
-			orgs, err = client.ListMyOrgs()
-		} else {
-			orgs, err = client.ListUserOrgs(repo.User)
-		}
-		if err != nil {
-			sub.Error().
-				Msg(err.Error())
-		}
-
 		orgrepos := []*gogs.Repository{}
 		for _, org := range orgs {
 			if excludeorgs[org.UserName] {
 				continue
 			}
-			for {
-				if len(includeorgs) > 0 {
-					if includeorgs[org.UserName] {
-						o, err := client.ListOrgRepos(org.UserName)
-						if err != nil {
-							sub.Error().
-								Msg(err.Error())
-						}
-
-						if len(o) == 0 {
-							break
-						}
-
-						orgrepos = append(orgrepos, o...)
-					}
-				} else {
-					o, err := client.ListOrgRepos(org.UserName)
-					if err != nil {
-						sub.Error().
-							Msg(err.Error())
-					}
-
-					if len(o) == 0 {
-						break
-					}
-
-					orgrepos = append(orgrepos, o...)
-				}
+			if len(includeorgs) > 0 && !includeorgs[org.UserName] {
+				continue
 			}
+			o, err := client.ListOrgRepos(org.UserName)
+			if err != nil {
+				sub.Error().
+					Msg(err.Error())
+				continue
+			}
+			orgrepos = append(orgrepos, o...)
 		}
 		for _, r := range orgrepos {
+			repoKey := r.Owner.UserName + "/" + r.Name
+			if seen[repoKey] {
+				continue
+			}
+			seen[repoKey] = true
 			if repo.Filter.ExcludeForks {
 				if r.Fork {
 					continue
@@ -384,6 +395,7 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 
 // GetIssues get issues
 func GetIssues(repo *gogs.Repository, client *gogs.Client, conf types.GenRepo) map[string]interface{} {
+	sub := logger.CreateSubLogger("stage", "gogs", "url", conf.URL)
 	issues := map[string]interface{}{}
 	if conf.Issues {
 		listOptions := gogs.ListIssueOption{State: "all"}
@@ -416,7 +428,6 @@ func GetIssues(repo *gogs.Repository, client *gogs.Client, conf types.GenRepo) m
 // GetOrCreate Get or create a repository
 func GetOrCreate(destination types.GenRepo, repo types.Repo) (string, error) {
 	repovisibility := getRepoVisibility(destination.Visibility.Repositories, repo.Private)
-	sub = logger.CreateSubLogger("stage", "gogs", "url", destination.URL)
 
 	gogsclient := gogs.NewClient(destination.URL, destination.GetToken())
 
@@ -431,7 +442,7 @@ func GetOrCreate(destination types.GenRepo, repo types.Repo) (string, error) {
 	}
 
 	if destination.User != "" {
-		user, err = gogsclient.GetUserInfo(destination.User)
+		targetUser, err := gogsclient.GetUserInfo(destination.User)
 		if err != nil {
 			if destination.CreateOrg {
 				org, err := gogsclient.CreateOrg(gogs.CreateOrgOption{
@@ -440,11 +451,15 @@ func GetOrCreate(destination types.GenRepo, repo types.Repo) (string, error) {
 				if err != nil {
 					return "", err
 				}
-				user.ID = org.ID
-				user.UserName = org.UserName
+				user = &gogs.User{
+					ID:       org.ID,
+					UserName: org.UserName,
+				}
 			} else {
 				return "", err
 			}
+		} else {
+			user = targetUser
 		}
 	}
 
@@ -467,6 +482,10 @@ func GetOrCreate(destination types.GenRepo, repo types.Repo) (string, error) {
 				return "", err
 			}
 		}
+	}
+
+	if destination.SSH {
+		return r.SSHURL, nil
 	}
 
 	return r.CloneURL, nil

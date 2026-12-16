@@ -198,6 +198,18 @@ func TestResolveTokenReadsFromFile(t *testing.T) {
 	if got != "file-token" {
 		t.Fatalf("resolveToken() = %q, want file-token", got)
 	}
+
+	crlfPath := filepath.Join(t.TempDir(), "crlf.txt")
+	if err := os.WriteFile(crlfPath, []byte("file-token\r\n"), 0o644); err != nil {
+		t.Fatalf("write crlf token file: %v", err)
+	}
+	got, err = resolveToken("", crlfPath)
+	if err != nil {
+		t.Fatalf("resolveToken(crlf) error = %v", err)
+	}
+	if got != "file-token" {
+		t.Fatalf("resolveToken(crlf) = %q, want file-token", got)
+	}
 }
 
 func TestResolveTokenWithNoSource(t *testing.T) {
@@ -369,6 +381,22 @@ func TestSiteGetValuesScpStyle(t *testing.T) {
 
 	if site.User != "git" || site.URL != "example.com" || site.Port != 22 {
 		t.Fatalf("unexpected site values: %+v", site)
+	}
+}
+
+func TestSiteGetValuesMalformedURLReturnsError(t *testing.T) {
+	t.Parallel()
+
+	for _, rawURL := range []string{
+		"https://github.com/org/repo.git",
+		"no-at-sign",
+		"@example.com:org/repo.git",
+		"git@:org/repo.git",
+	} {
+		var site Site
+		if err := site.GetValues(rawURL); err == nil {
+			t.Fatalf("GetValues(%q) error = nil, want error", rawURL)
+		}
 	}
 }
 

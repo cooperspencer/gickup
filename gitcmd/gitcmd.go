@@ -12,6 +12,11 @@ import (
 type Auth struct {
 	Username string
 	Password string
+	SSHKey   string
+}
+
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // envAuthHelper answers git's credential "get" request from the environment,
@@ -23,20 +28,27 @@ const envAuthHelper = `!f() { test "$1" = get || return 0; echo "username=${GICK
 // where the LFS server already provides its own Authorization header, and
 // servers like gitlab.com reject the duplicate header with 400 Bad Request.
 func (a *Auth) Env() []string {
-	if a == nil || (a.Username == "" && a.Password == "") {
+	if a == nil || (a.Username == "" && a.Password == "" && a.SSHKey == "") {
 		return nil
 	}
-	return []string{
-		"GICKUP_GIT_USERNAME=" + a.Username,
-		"GICKUP_GIT_PASSWORD=" + a.Password,
-		"GIT_CONFIG_COUNT=2",
-		// The empty value resets helpers from system or global config,
-		// so no other helper stores these credentials.
-		"GIT_CONFIG_KEY_0=credential.helper",
-		"GIT_CONFIG_VALUE_0=",
-		"GIT_CONFIG_KEY_1=credential.helper",
-		"GIT_CONFIG_VALUE_1=" + envAuthHelper,
+	var env []string
+	if a.Username != "" || a.Password != "" {
+		env = append(env,
+			"GICKUP_GIT_USERNAME="+a.Username,
+			"GICKUP_GIT_PASSWORD="+a.Password,
+			"GIT_CONFIG_COUNT=2",
+			// The empty value resets helpers from system or global config,
+			// so no other helper stores these credentials.
+			"GIT_CONFIG_KEY_0=credential.helper",
+			"GIT_CONFIG_VALUE_0=",
+			"GIT_CONFIG_KEY_1=credential.helper",
+			"GIT_CONFIG_VALUE_1="+envAuthHelper,
+		)
 	}
+	if a.SSHKey != "" {
+		env = append(env, fmt.Sprintf("GIT_SSH_COMMAND=ssh -i %s", shellQuote(a.SSHKey)))
+	}
+	return env
 }
 
 type GitCmd struct {
@@ -151,14 +163,27 @@ func (g GitCmd) NewRemote(name, url, path string) error {
 }
 
 func (g GitCmd) Push(path, remote string, auth *Auth) error {
+	return g.PushWithOptions(path, remote, false, auth)
+}
+
+func (g GitCmd) PushWithOptions(path, remote string, force bool, auth *Auth) error {
 	_, err := os.Stat(path)
 	if err != nil {
 		return err
 	}
-	args := []string{"-C", path, "push", "--all", remote}
-	cmd := g.Command(context.Background(), auth, args...)
+	branchArgs := []string{"-C", path, "push", "--all"}
+	tagArgs := []string{"-C", path, "push", "--tags"}
+	if force {
+		branchArgs = append(branchArgs, "--force")
+		tagArgs = append(tagArgs, "--force")
+	}
+	branchArgs = append(branchArgs, remote)
+	tagArgs = append(tagArgs, remote)
 
-	return run(cmd, auth)
+	if err := run(g.Command(context.Background(), auth, branchArgs...), auth); err != nil {
+		return err
+	}
+	return run(g.Command(context.Background(), auth, tagArgs...), auth)
 }
 
 func (g GitCmd) Checkout(path, branch string) error {
@@ -173,13 +198,9 @@ func (g GitCmd) Checkout(path, branch string) error {
 }
 
 func (g GitCmd) SSHPush(path, remote, key string) error {
-	_, err := os.Stat(path)
-	if err != nil {
-		return err
-	}
-	args := []string{"-C", path, "push", "--all", remote}
-	cmd := g.Command(context.Background(), nil, args...)
-	cmd.Env = append(os.Environ(), fmt.Sprintf("GIT_SSH_COMMAND=ssh -i %s", key))
+	return g.SSHPushWithOptions(path, remote, key, false)
+}
 
-	return run(cmd, nil)
+func (g GitCmd) SSHPushWithOptions(path, remote, key string, force bool) error {
+	return g.PushWithOptions(path, remote, force, &Auth{SSHKey: key})
 }

@@ -1,11 +1,16 @@
 package heartbeat
 
 import (
+	"context"
+	"io"
 	"net/http"
+	"time"
 
 	"github.com/cooperspencer/gickup/types"
 	"github.com/rs/zerolog/log"
 )
+
+var httpClient = &http.Client{Timeout: 30 * time.Second}
 
 // Send pings the configured heartbeat URLs.
 //
@@ -22,10 +27,19 @@ func Send(conf types.HeartbeatConfig, success bool) {
 
 	for _, u := range urls {
 		log.Info().Str("url", u).Bool("success", success).Msg("sending heartbeat")
-		resp, err := http.Get(u) //nolint:noctx
+		req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, u, nil)
 		if err != nil {
-			log.Error().Str("monitoring", "heartbeat").Msg(err.Error())
+			log.Error().Str("monitoring", "heartbeat").Str("url", u).Msg(err.Error())
 			continue
+		}
+		resp, err := httpClient.Do(req)
+		if err != nil {
+			log.Error().Str("monitoring", "heartbeat").Str("url", u).Msg(err.Error())
+			continue
+		}
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+			log.Error().Str("monitoring", "heartbeat").Str("url", u).Int("status", resp.StatusCode).Msg("heartbeat returned non-2xx status")
 		}
 		if err := resp.Body.Close(); err != nil {
 			log.Error().Str("monitoring", "heartbeat").Str("url", u).Msg(err.Error())
