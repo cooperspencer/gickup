@@ -17,7 +17,15 @@ import (
 
 	"github.com/cooperspencer/gickup/types"
 	"github.com/goccy/go-yaml"
+	"github.com/robfig/cron/v3"
 	"github.com/rs/zerolog/log"
+)
+
+const (
+	maxEntries         = 10000
+	maxConfigBodyBytes = 1 << 20
+	maxRunBodyBytes    = 1 << 16
+	readHeaderTimeout  = 10 * time.Second
 )
 
 // BackupStatus is the result of a single repo-to-destination backup attempt.
@@ -102,10 +110,15 @@ func (s *store) SetRunFunc(fn func(int)) {
 	s.runFunc = fn
 }
 
-// Record appends a backup entry to the store.
+// Record appends a backup entry to the store, retaining at most maxEntries recent entries.
 func (s *store) Record(e BackupEntry) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if len(s.entries) >= maxEntries {
+		drop := len(s.entries) - maxEntries + 1
+		copy(s.entries, s.entries[drop:])
+		s.entries = s.entries[:len(s.entries)-drop]
+	}
 	s.entries = append(s.entries, e)
 }
 
@@ -132,26 +145,48 @@ func Serve(addr string) {
 	mux.HandleFunc("/api/configs", handleConfigs)
 	mux.HandleFunc("/api/run", handleRun)
 	mux.HandleFunc("/api/running", handleRunning)
+	srv := &http.Server{
+		Addr:              addr,
+		Handler:           mux,
+		ReadHeaderTimeout: readHeaderTimeout,
+	}
 	log.Info().Str("addr", addr).Msg("Web UI listening")
-	if err := http.ListenAndServe(addr, mux); err != nil {
+	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Error().Err(err).Msg("Web UI server error")
 	}
 }
 
-func handleIndex(w http.ResponseWriter, _ *http.Request) {
+func handleIndex(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != "/" {
+		http.NotFound(w, r)
+		return
+	}
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_, _ = w.Write(indexHTML)
 }
 
-func handleLogo(w http.ResponseWriter, _ *http.Request) {
+func handleLogo(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
 	w.Header().Set("Content-Type", "image/png")
 	_, _ = w.Write(logoPNG)
 }
 
 func handleStatus(w http.ResponseWriter, r *http.Request) {
-	if r.Method == http.MethodDelete {
+	switch r.Method {
+	case http.MethodDelete:
 		Global.Clear()
 		w.WriteHeader(http.StatusNoContent)
+		return
+	case http.MethodGet:
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 	Global.mu.RLock()
@@ -160,12 +195,16 @@ func handleStatus(w http.ResponseWriter, r *http.Request) {
 	Global.mu.RUnlock()
 	w.Header().Set("Content-Type", "application/json")
 	if err := json.NewEncoder(w).Encode(entries); err != nil {
-		log.Error().Err(err).Msg("Failed to write JSON response")
+		log.Warn().Err(err).Msg("Failed to write JSON response")
 	}
 }
 
 // handleConfigs returns the list of loaded configuration blocks.
-func handleConfigs(w http.ResponseWriter, _ *http.Request) {
+func handleConfigs(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
 	Global.mu.RLock()
 	cfgs := make([]ConfigInfo, len(Global.configs))
 	copy(cfgs, Global.configs)
@@ -176,7 +215,7 @@ func handleConfigs(w http.ResponseWriter, _ *http.Request) {
 		if cfgs[i].CronSpec == "" {
 			continue
 		}
-		sched, err := types.ParseCronSpec(cfgs[i].CronSpec)
+		sched, err := cron.ParseStandard(cfgs[i].CronSpec)
 		if err != nil {
 			cfgs[i].NextRun = ""
 			continue
@@ -186,16 +225,20 @@ func handleConfigs(w http.ResponseWriter, _ *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 	if err := json.NewEncoder(w).Encode(cfgs); err != nil {
-		log.Error().Err(err).Msg("Failed to write JSON response")
+		log.Warn().Err(err).Msg("Failed to write JSON response")
 	}
 }
 
 // handleRunning reports whether a backup run is currently in progress.
-func handleRunning(w http.ResponseWriter, _ *http.Request) {
+func handleRunning(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
 	running := atomic.LoadInt32(&Global.running) != 0
 	w.Header().Set("Content-Type", "application/json")
 	if err := json.NewEncoder(w).Encode(map[string]bool{"running": running}); err != nil {
-		log.Error().Err(err).Msg("Failed to write JSON response")
+		log.Warn().Err(err).Msg("Failed to write JSON response")
 	}
 }
 
@@ -206,24 +249,41 @@ func handleRun(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if !atomic.CompareAndSwapInt32(&Global.running, 0, 1) {
-		http.Error(w, "backup already running", http.StatusConflict)
-		return
-	}
 
 	var req struct {
 		Index int `json:"index"`
 	}
 	req.Index = -1
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	if r.Body != nil {
+		err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxRunBodyBytes)).Decode(&req)
+		if err != nil && !errors.Is(err, io.EOF) {
+			http.Error(w, "invalid request body", http.StatusBadRequest)
+			return
+		}
+	}
+	if req.Index < -1 {
+		http.Error(w, "invalid config index", http.StatusBadRequest)
+		return
+	}
+
+	if !atomic.CompareAndSwapInt32(&Global.running, 0, 1) {
+		http.Error(w, "backup already running", http.StatusConflict)
+		return
+	}
 
 	Global.mu.RLock()
 	fn := Global.runFunc
+	numConfigs := len(Global.configs)
 	Global.mu.RUnlock()
 
 	if fn == nil {
 		Global.EndRun()
 		http.Error(w, "not ready", http.StatusServiceUnavailable)
+		return
+	}
+	if req.Index >= 0 && req.Index >= numConfigs {
+		Global.EndRun()
+		http.Error(w, "invalid config index", http.StatusBadRequest)
 		return
 	}
 
@@ -235,7 +295,7 @@ func handleRun(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusAccepted)
 	if err := json.NewEncoder(w).Encode(map[string]bool{"running": true}); err != nil {
-		log.Error().Err(err).Msg("Failed to write JSON response")
+		log.Warn().Err(err).Msg("Failed to write JSON response")
 	}
 }
 
@@ -265,7 +325,7 @@ func handleConfig(w http.ResponseWriter, r *http.Request) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		if err := json.NewEncoder(w).Encode(list); err != nil {
-			log.Error().Err(err).Msg("Failed to write JSON response")
+			log.Warn().Err(err).Msg("Failed to write JSON response")
 		}
 		return
 	}
@@ -296,8 +356,13 @@ func handleConfig(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(data)
 
 	case http.MethodPost:
-		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxConfigBodyBytes))
 		if err != nil {
+			var maxErr *http.MaxBytesError
+			if errors.As(err, &maxErr) {
+				http.Error(w, "configuration exceeds maximum size", http.StatusRequestEntityTooLarge)
+				return
+			}
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
@@ -315,6 +380,12 @@ func handleConfig(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if !reflect.ValueOf(conf).IsZero() {
+				if conf.Cron != "" {
+					if _, err := cron.ParseStandard(conf.Cron); err != nil {
+						http.Error(w, "invalid cron expression: "+err.Error(), http.StatusBadRequest)
+						return
+					}
+				}
 				count++
 			}
 		}
@@ -322,11 +393,7 @@ func handleConfig(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "configuration must contain at least one non-empty configuration block", http.StatusBadRequest)
 			return
 		}
-		if err := os.MkdirAll(filepath.Dir(files[idx]), 0o700); err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		if err := os.WriteFile(files[idx], body, 0o600); err != nil {
+		if err := writeConfigFile(files[idx], body); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
@@ -335,4 +402,60 @@ func handleConfig(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
+}
+
+func writeConfigFile(target string, data []byte) error {
+	dir := filepath.Dir(target)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+
+	perm := os.FileMode(0o600)
+	isSymlink := false
+	if info, err := os.Lstat(target); err == nil {
+		if info.Mode()&os.ModeSymlink != 0 {
+			isSymlink = true
+			if resolved, statErr := os.Stat(target); statErr == nil {
+				perm = resolved.Mode().Perm()
+			}
+		} else {
+			perm = info.Mode().Perm()
+		}
+	}
+
+	// Preserve symlinks by writing through them rather than replacing the link.
+	if isSymlink {
+		return os.WriteFile(target, data, perm)
+	}
+
+	tmp, err := os.CreateTemp(dir, ".gickup-conf-*.tmp")
+	if err != nil {
+		// Fall back to direct write (e.g. read-only parent directory with writable bind-mounted file).
+		return os.WriteFile(target, data, perm)
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	if err := tmp.Chmod(perm); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, target); err != nil {
+		// Fall back to direct write for single-file bind mounts (EXDEV/EBUSY).
+		return os.WriteFile(target, data, perm)
+	}
+	cleanup = false
+	return nil
 }

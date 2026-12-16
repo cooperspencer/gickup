@@ -92,3 +92,63 @@ test('setup opens the editor for an empty installation and clears after loading 
   assert.equal(element('setup-notice').style.display, 'none');
   assert.equal(run('hasConfigs'), true);
 });
+
+test('escapes filter options, status badges, invalid cron dates, and non-HTTP repo URLs', () => {
+  const { run, element } = setup();
+  const entries = [
+    {
+      repo_name: '<img src=x>',
+      repo_url: 'javascript:alert(1)',
+      owner: 'alice',
+      hoster: 'host"><script>',
+      dest_type: 'dest"<b>',
+      dest_addr: '/backups',
+      status: 'success"><x>',
+      duration_ms: 0,
+      timestamp: '2026-09-20T12:00:00Z',
+    },
+    {
+      repo_name: 'safe-repo',
+      repo_url: 'https://github.com/alice/safe-repo',
+      owner: 'alice',
+      hoster: 'github.com',
+      dest_type: 'local',
+      dest_addr: '/backups',
+      status: 'success',
+      duration_ms: 42,
+      timestamp: '2026-09-20T12:01:00Z',
+    },
+  ];
+  run(`allEntries = ${JSON.stringify(entries)}; populateFilters(allEntries); renderTable(allEntries);`);
+  assert.doesNotMatch(element('filter-dest').innerHTML, /<b>/);
+  assert.doesNotMatch(element('filter-hoster').innerHTML, /<script>/);
+  assert.doesNotMatch(element('table-container').innerHTML, /href="javascript:/);
+  assert.match(element('table-container').innerHTML, /href="https:\/\/github\.com\/alice\/safe-repo"/);
+  assert.doesNotMatch(element('table-container').innerHTML, /<img src=x>/);
+  assert.match(element('table-container').innerHTML, /&lt;1ms/);
+  assert.equal(run('fmtNextRun("not-a-date")'), 'not-a-date');
+});
+
+test('search filters use field separators, match dest_type, and handle missing fields', () => {
+  const { run, element } = setup();
+  const entries = [
+    { repo_name: 'foo-a', owner: 'bar', hoster: 'github.com', dest_type: 'frg', dest_addr: '', status: 'success', timestamp: '2026-09-20T12:00:00Z' },
+  ];
+  run(`allEntries = ${JSON.stringify(entries)};`);
+  element('filter-search').value = 'abar';
+  run('applyFilters()');
+  assert.match(element('table-container').innerHTML, /No entries match/);
+
+  element('filter-search').value = 'frg';
+  run('applyFilters()');
+  assert.match(element('table-container').innerHTML, /foo-a/);
+});
+
+test('clearHistory preserves local entries when DELETE fails', async () => {
+  const { context, run } = setup();
+  context.confirm = () => true;
+  context.fetch = async () => ({ ok: false });
+  run('allEntries = [{repo_name: "demo", status: "success"}]');
+  await run('clearHistory()');
+  assert.equal(run('allEntries.length'), 1);
+});

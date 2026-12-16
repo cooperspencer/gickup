@@ -557,8 +557,8 @@
         <p id="config-path" style="color:var(--muted); margin-bottom:12px"></p>
         <details style="margin-bottom:12px">
           <summary>Configuration example and supported providers</summary>
-          <p>Sources: GitHub, GitLab, Gitea/Forgejo, Gogs, Bitbucket, OneDev, SourceHut, Opengist, or any Git URL.</p>
-          <p>Destinations: local, GitHub, GitLab, Gitea/Forgejo, Gogs, OneDev, SourceHut, S3, Azure Blob, WebDAV, or Radicle.</p>
+          <p>Sources: GitHub, GitLab, Gitea/Forgejo, Gogs, Bitbucket, OneDev, SourceHut, Opengist, FRG, or any Git URL.</p>
+          <p>Destinations: local, GitHub, GitLab, Gitea/Forgejo, Gogs, OneDev, SourceHut, FRG, S3, Azure Blob, WebDAV, or Radicle.</p>
           <p>Copy this example into the editor and replace the repository URL and backup path. Without a cron schedule, saving starts a backup after the configuration is loaded.</p>
           <pre style="overflow-x:auto; padding:12px">source:
   any:
@@ -694,7 +694,7 @@ destination:
     try {
       const resp = await fetch('/api/configs');
       if (!resp.ok) return;
-      const cfgs = await resp.json();
+      const cfgs = (await resp.json()) || [];
       hasConfigs = cfgs.length > 0;
       document.getElementById('setup-notice').style.display = hasConfigs ? 'none' : '';
       showRunning(backupRunning);
@@ -725,7 +725,7 @@ destination:
       const cronCfgs = cfgs ? cfgs.filter(c => c.cron_spec) : [];
       if (cronCfgs.length > 0) {
         cronDiv.innerHTML = cronCfgs.map(c => {
-          const next = c.next_run ? fmtNextRun(c.next_run) : '—';
+          const next = c.next_run ? escHtml(fmtNextRun(c.next_run)) : '—';
           return `<div class="cron-row">
             <span class="cron-name">${escHtml(c.name)}</span>
             <span class="cron-spec">${escHtml(c.cron_spec)}</span>
@@ -742,6 +742,7 @@ destination:
   function fmtNextRun(iso) {
     try {
       const d = new Date(iso);
+      if (Number.isNaN(d.getTime())) return String(iso);
       const now = new Date();
       const diffMs = d - now;
       const diffMin = Math.round(diffMs / 60000);
@@ -753,7 +754,7 @@ destination:
       else if (diffHr < 24) rel = `in ${diffHr}h`;
       else rel = `in ${Math.round(diffHr/24)}d`;
       return `${d.toLocaleString()} (${rel})`;
-    } catch { return iso; }
+    } catch { return String(iso); }
   }
 
   async function triggerRun(idx) {
@@ -812,8 +813,8 @@ destination:
     const total   = entries.length;
     const success = entries.filter(e => e.status === 'success').length;
     const failed  = entries.filter(e => e.status === 'failed').length;
-    const repos   = new Set(entries.map(e => e.repo_url)).size;
-    const sources = new Set(entries.map(e => e.hoster)).size;
+    const repos   = new Set(entries.map(e => e.repo_url || e.repo_name).filter(Boolean)).size;
+    const sources = new Set(entries.map(e => e.hoster).filter(Boolean)).size;
 
     document.getElementById('stats').innerHTML = `
       <div class="stat-card"><div class="label">Total Backups</div><div class="value">${total}</div></div>
@@ -825,19 +826,19 @@ destination:
   }
 
   function populateFilters(entries) {
-    const dests   = [...new Set(entries.map(e => e.dest_type))].sort();
-    const hosters = [...new Set(entries.map(e => e.hoster))].sort();
+    const dests   = [...new Set(entries.map(e => e.dest_type).filter(Boolean))].sort();
+    const hosters = [...new Set(entries.map(e => e.hoster).filter(Boolean))].sort();
 
     const destSel = document.getElementById('filter-dest');
     const curDest = destSel.value;
     destSel.innerHTML = '<option value="">All recorded destination types</option>' +
-      dests.map(d => `<option value="${d}">${d}</option>`).join('');
+      dests.map(d => `<option value="${escHtml(d)}">${escHtml(d)}</option>`).join('');
     if (dests.includes(curDest)) destSel.value = curDest;
 
     const hosterSel = document.getElementById('filter-hoster');
     const curHoster = hosterSel.value;
     hosterSel.innerHTML = '<option value="">All recorded source hosts</option>' +
-      hosters.map(h => `<option value="${h}">${h}</option>`).join('');
+      hosters.map(h => `<option value="${escHtml(h)}">${escHtml(h)}</option>`).join('');
     if (hosters.includes(curHoster)) hosterSel.value = curHoster;
   }
 
@@ -852,7 +853,7 @@ destination:
       if (dest   && e.dest_type !== dest) return false;
       if (hoster && e.hoster !== hoster) return false;
       if (search) {
-        const hay = (e.repo_name + e.owner + e.hoster + e.dest_addr).toLowerCase();
+        const hay = [e.repo_name, e.owner, e.hoster, e.dest_type, e.dest_addr].filter(Boolean).join(' ').toLowerCase();
         if (!hay.includes(search)) return false;
       }
       return true;
@@ -890,12 +891,14 @@ destination:
           </tr>
         </thead>
         <tbody>
-          ${sorted.map(e => `
+          ${sorted.map(e => {
+            const badgeClass = e.status === 'success' || e.status === 'failed' ? e.status : '';
+            return `
             <tr>
               <td>
-                ${e.repo_url
+                ${isHttpUrl(e.repo_url)
                   ? `<a href="${escHtml(e.repo_url)}" target="_blank" rel="noopener noreferrer">${escHtml(e.repo_name)}</a>`
-                  : escHtml(e.repo_name)}
+                  : `<span${e.repo_url ? ` title="${escHtml(e.repo_url)}"` : ''}>${escHtml(e.repo_name)}</span>`}
               </td>
               <td style="color:var(--muted)">${escHtml(e.owner)}</td>
               <td><span class="tag">${escHtml(e.hoster)}</span></td>
@@ -904,30 +907,36 @@ destination:
                 ${e.dest_addr ? `<span style="margin-left:4px">${escHtml(e.dest_addr)}</span>` : ''}
               </td>
               <td>
-                <span class="badge ${e.status}">
+                <span class="badge ${badgeClass}">
                   <span class="badge-dot"></span>
-                  ${e.status}
+                  ${escHtml(e.status)}
                 </span>
               </td>
               <td style="color:var(--muted)">
-                ${e.duration_ms > 0 ? fmtDuration(e.duration_ms) : '—'}
+                ${typeof e.duration_ms === 'number' && e.duration_ms >= 0 ? escHtml(fmtDuration(e.duration_ms)) : '—'}
               </td>
               <td style="color:var(--muted); white-space:nowrap">
                 ${new Date(e.timestamp).toLocaleString()}
               </td>
-            </tr>`).join('')}
+            </tr>`;
+          }).join('')}
         </tbody>
       </table>`;
   }
 
   async function clearHistory() {
     if (!confirm('Clear all backup history?')) return;
-    await fetch('/api/status', { method: 'DELETE' });
-    allEntries = [];
-    renderStats([]);
-    populateFilters([]);
-    renderTable([]);
-    document.getElementById('last-updated').textContent = '';
+    try {
+      const resp = await fetch('/api/status', { method: 'DELETE' });
+      if (!resp.ok) return;
+      allEntries = [];
+      renderStats([]);
+      populateFilters([]);
+      renderTable([]);
+      document.getElementById('last-updated').textContent = '';
+    } catch (e) {
+      console.error('clearHistory:', e);
+    }
   }
 
   // config
@@ -935,6 +944,7 @@ destination:
   let configFiles = [];
   let configLoaded = false;
   let savedConfigContent = '';
+  let configListLoading = false;
   let configLoading = false;
   let configSaving = false;
 
@@ -950,6 +960,8 @@ destination:
   });
 
   async function loadConfigFileList() {
+    if (configListLoading) return;
+    configListLoading = true;
     const tabsEl = document.getElementById('file-tabs');
     try {
       const resp = await fetch('/api/config?list=1');
@@ -968,6 +980,8 @@ destination:
       }
     } catch (e) {
       tabsEl.style.display = 'none';
+    } finally {
+      configListLoading = false;
     }
     loadConfig();
   }
@@ -1048,8 +1062,12 @@ destination:
   }
 
   // helpers
+  function isHttpUrl(url) {
+    return typeof url === 'string' && /^https?:\/\//i.test(url);
+  }
+
   function escHtml(s) {
-    return String(s)
+    return String(s ?? '')
       .replace(/&/g, '&amp;')
       .replace(/</g, '&lt;')
       .replace(/>/g, '&gt;')
@@ -1057,6 +1075,7 @@ destination:
   }
 
   function fmtDuration(ms) {
+    if (ms === 0) return '<1ms';
     if (ms < 1000) return ms + 'ms';
     if (ms < 60000) return (ms / 1000).toFixed(1) + 's';
     return Math.floor(ms / 60000) + 'm ' + Math.round((ms % 60000) / 1000) + 's';

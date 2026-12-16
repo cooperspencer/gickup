@@ -425,6 +425,19 @@ func backup(repos []types.Repo, conf *types.Conf) {
 					Msg(err.Error())
 				prometheus.RepoSuccess.WithLabelValues(r.Hoster, r.Name, r.Owner, "azureblob", d.Container).Set(0)
 				prometheus.DestinationBackupsComplete.WithLabelValues("azureblob").Inc()
+				if !cli.Dry {
+					webui.Global.Record(webui.BackupEntry{
+						Timestamp:  repotime,
+						RepoName:   r.Name,
+						RepoURL:    r.URL,
+						Owner:      r.Owner,
+						Hoster:     r.Hoster,
+						DestType:   "azureblob",
+						DestAddr:   d.Container,
+						Status:     webui.StatusFromInt(status),
+						DurationMs: time.Since(repotime).Milliseconds(),
+					})
+				}
 				continue
 			}
 
@@ -1255,6 +1268,17 @@ func backup(repos []types.Repo, conf *types.Conf) {
 
 				prometheus.RepoSuccess.WithLabelValues(r.Hoster, r.Name, r.Owner, "frg", d.URL).Set(float64(status))
 				prometheus.DestinationBackupsComplete.WithLabelValues("frg").Inc()
+				webui.Global.Record(webui.BackupEntry{
+					Timestamp:  repotime,
+					RepoName:   r.Name,
+					RepoURL:    r.URL,
+					Owner:      r.Owner,
+					Hoster:     r.Hoster,
+					DestType:   "frg",
+					DestAddr:   d.URL,
+					Status:     webui.StatusFromInt(status),
+					DurationMs: time.Since(repotime).Milliseconds(),
+				})
 			}
 		}
 
@@ -1605,6 +1629,8 @@ func main() {
 		webuiAddr = cli.WebUI
 	}
 
+	var lastLogConf types.Logging
+	loggerConfigured := false
 	init := true
 	for {
 		reload := false
@@ -1641,18 +1667,16 @@ func main() {
 			}
 		}
 
-		if cli.WebUI != "" {
-			webui.Global.SetConfigFiles(cli.Configfiles)
-			webuiOnce.Do(func() { go webui.Serve(webuiAddr) })
-		}
 		if len(confs) == 0 {
 			if cli.WebUI == "" {
 				log.Fatal().
 					Str("stage", "readconfig").
 					Msg("no valid configuration found; use --webui :8080 to create one in the browser")
 			}
+			webui.Global.SetConfigFiles(cli.Configfiles)
 			webui.Global.SetConfigs(nil)
 			webui.Global.SetRunFunc(nil)
+			webuiOnce.Do(func() { go webui.Serve(webuiAddr) })
 			time.Sleep(5 * time.Second)
 			continue
 		}
@@ -1665,33 +1689,23 @@ func main() {
 			logConf.Timeformat = timeformat
 		}
 
-		log.Logger = logger.CreateLoggerWithOptions(logConf, stderrLevel, cli.Silent)
+		if !loggerConfigured || !cmp.Equal(lastLogConf, logConf) {
+			log.Logger = logger.CreateLoggerWithOptions(logConf, stderrLevel, cli.Silent)
+			lastLogConf = logConf
+			loggerConfigured = true
+		}
 
 		// Determine webUI address from config file.
 		if webuiAddr == "" && confs[0].WebUI.Addr != "" {
 			webuiAddr = confs[0].WebUI.Addr
 		}
 
+		validcron := confs[0].HasValidCronSpec()
+
 		// Register config summaries and run callback; start server once.
 		if webuiAddr != "" {
-			infos := make([]webui.ConfigInfo, len(confs))
-			for i, c := range confs {
-				info := webui.ConfigInfo{
-					Index:   i,
-					Name:    confNames[i],
-					Sources: c.Source.Count(),
-					Dests:   c.Destination.Count(),
-				}
-				if c.HasValidCronSpec() {
-					info.CronSpec = c.Cron
-					if next, err := c.GetNextRun(); err == nil {
-						info.NextRun = next.Format(time.RFC3339)
-					}
-				}
-				infos[i] = info
-			}
 			webui.Global.SetConfigFiles(cli.Configfiles)
-			webui.Global.SetConfigs(infos)
+			webui.Global.SetConfigs(buildWebUIConfigInfos(confs, confNames, validcron))
 			currentConfs := confs
 			webui.Global.SetRunFunc(func(idx int) {
 				if idx < 0 {
@@ -1706,8 +1720,6 @@ func main() {
 				go webui.Serve(webuiAddr)
 			})
 		}
-
-		validcron := confs[0].HasValidCronSpec()
 
 		var c *cron.Cron
 
@@ -1773,6 +1785,26 @@ func main() {
 		}
 	}
 	os.Exit(int(logger.GetExitCode()))
+}
+
+func buildWebUIConfigInfos(confs []*types.Conf, confNames []string, validcron bool) []webui.ConfigInfo {
+	infos := make([]webui.ConfigInfo, len(confs))
+	for i, c := range confs {
+		info := webui.ConfigInfo{
+			Index:   i,
+			Name:    confNames[i],
+			Sources: c.Source.Count(),
+			Dests:   c.Destination.Count(),
+		}
+		if validcron && c.HasValidCronSpec() {
+			info.CronSpec = c.Cron
+			if next, err := c.GetNextRun(); err == nil {
+				info.NextRun = next.Format(time.RFC3339)
+			}
+		}
+		infos[i] = info
+	}
+	return infos
 }
 
 func logNextRun(conf *types.Conf) {
