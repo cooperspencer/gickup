@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cooperspencer/gickup/gitcmd"
 	"github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/config"
 	"github.com/go-git/go-git/v5/plumbing/transport"
@@ -74,6 +75,7 @@ type Local struct {
 	Zip        bool   `yaml:"zip"`
 	Keep       int    `yaml:"keep"`
 	LFS        bool   `yaml:"lfs"`
+	GitCMD     bool   `yaml:"gitcmd"`
 }
 
 // Conf TODO.
@@ -81,6 +83,7 @@ type Conf struct {
 	Source      Source      `yaml:"source"`
 	Destination Destination `yaml:"destination"`
 	Cron        string      `yaml:"cron"`
+	GitCMD      bool        `yaml:"gitcmd"`
 	Log         Logging     `yaml:"log"`
 	Metrics     Metrics     `yaml:"metrics"`
 }
@@ -569,6 +572,46 @@ func StatRemote(remoteURL, sshURL string, repo GenRepo) bool {
 
 // StatRemoteWithToken checks whether the wiki remote exists using an already-resolved token.
 func StatRemoteWithToken(remoteURL, sshURL, token string, repo GenRepo) bool {
+	return StatRemoteWithGit(remoteURL, sshURL, token, repo, false)
+}
+
+// StatRemoteWithGit checks whether the wiki remote exists using either go-git
+// or the system git binary when useGit is true.
+func StatRemoteWithGit(remoteURL, sshURL, token string, repo GenRepo, useGit bool) bool {
+	if useGit {
+		var (
+			wikiURL string
+			cmdAuth *gitcmd.Auth
+		)
+		if repo.SSH {
+			wikiURL = DotGitRx.ReplaceAllString(sshURL, ".wiki.git")
+			if repo.SSHKey != "" {
+				cmdAuth = &gitcmd.Auth{SSHKey: repo.SSHKey}
+			}
+		} else {
+			wikiURL = DotGitRx.ReplaceAllString(remoteURL, ".wiki.git")
+			if token != "" {
+				cmdAuth = &gitcmd.Auth{
+					Username: "x-access-token",
+					Password: token,
+				}
+			} else if repo.Username != "" && repo.Password != "" {
+				cmdAuth = &gitcmd.Auth{
+					Username: repo.Username,
+					Password: repo.Password,
+				}
+			}
+		}
+
+		gitc, err := gitcmd.New()
+		if err != nil {
+			return false
+		}
+
+		out, err := gitc.LsRemote(wikiURL, cmdAuth)
+		return err == nil && strings.TrimSpace(out) != ""
+	}
+
 	var (
 		url  string
 		auth transport.AuthMethod

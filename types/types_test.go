@@ -1,7 +1,9 @@
 package types
 
 import (
+	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -461,5 +463,60 @@ func TestS3RepoUseStaticCredsExplicitTrue(t *testing.T) {
 	s3 := S3Repo{UseStaticCreds: true}
 	if !s3.UseStaticCreds {
 		t.Fatal("expected UseStaticCreds to be true when explicitly set")
+	}
+}
+
+func TestStatRemoteWithGitSupportsSHA256Wiki(t *testing.T) {
+	t.Parallel()
+
+	gitPath, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git is not installed")
+	}
+
+	runGit := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.CommandContext(context.Background(), gitPath, args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(),
+			"GIT_CONFIG_GLOBAL="+os.DevNull,
+			"GIT_CONFIG_NOSYSTEM=1",
+			"GIT_AUTHOR_NAME=test",
+			"GIT_AUTHOR_EMAIL=test@example.com",
+			"GIT_COMMITTER_NAME=test",
+			"GIT_COMMITTER_EMAIL=test@example.com",
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+
+	root := t.TempDir()
+	baseURL := "file://" + filepath.Join(root, "repo.git")
+	wikiDir := filepath.Join(root, "repo.wiki.git")
+
+	// Missing wiki returns false.
+	if StatRemoteWithGit(baseURL, "", "", GenRepo{}, true) {
+		t.Fatal("StatRemoteWithGit() = true for missing wiki, want false")
+	}
+
+	// Empty SHA-256 wiki returns false.
+	runGit("", "init", "--bare", "--object-format=sha256", "-q", wikiDir)
+	if StatRemoteWithGit(baseURL, "", "", GenRepo{}, true) {
+		t.Fatal("StatRemoteWithGit() = true for empty SHA-256 wiki, want false")
+	}
+
+	// Populated SHA-256 wiki returns true.
+	work := filepath.Join(root, "work")
+	runGit("", "init", "--object-format=sha256", "-q", work)
+	if err := os.WriteFile(filepath.Join(work, "Home.md"), []byte("hello\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(work, "add", ".")
+	runGit(work, "commit", "-q", "-m", "wiki")
+	runGit(work, "push", "-q", wikiDir, "HEAD:refs/heads/main")
+
+	if !StatRemoteWithGit(baseURL, "", "", GenRepo{}, true) {
+		t.Fatal("StatRemoteWithGit() = false for populated SHA-256 wiki, want true")
 	}
 }

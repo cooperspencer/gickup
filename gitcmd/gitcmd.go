@@ -1,6 +1,7 @@
 package gitcmd
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -56,6 +57,16 @@ type GitCmd struct {
 }
 
 func New() (GitCmd, error) {
+	cmd := exec.CommandContext(context.Background(), "git", "--version")
+	err := cmd.Run()
+	if err != nil {
+		return GitCmd{}, errors.New("git is not installed")
+	}
+
+	return GitCmd{CMD: "git"}, nil
+}
+
+func NewLFS() (GitCmd, error) {
 	cmd := exec.CommandContext(context.Background(), "git", "lfs")
 	err := cmd.Run()
 	if err != nil {
@@ -98,6 +109,43 @@ func run(cmd *exec.Cmd, auth *Auth) error {
 	return err
 }
 
+// runOutput executes cmd capturing stdout and stderr separately so warnings on
+// stderr (such as SSH host notices) do not pollute stdout parsing. On non-zero
+// exit it returns git's output as the error with passwords redacted.
+func runOutput(cmd *exec.Cmd, auth *Auth) (string, error) {
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+
+	err := cmd.Run()
+	if err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			msg := strings.TrimSuffix(stderr.String(), "\n")
+			if msg == "" {
+				msg = strings.TrimSuffix(stdout.String(), "\n")
+			}
+			if msg == "" {
+				return "", err
+			}
+			if auth != nil && auth.Password != "" {
+				msg = strings.ReplaceAll(msg, auth.Password, "***")
+			}
+
+			return "", fmt.Errorf("%s", msg)
+		}
+
+		return "", err
+	}
+
+	return stdout.String(), nil
+}
+
+func (g GitCmd) LsRemote(url string, auth *Auth) (string, error) {
+	cmd := g.Command(context.Background(), auth, "ls-remote", "--", url)
+	return runOutput(cmd, auth)
+}
+
 func (g GitCmd) Clone(url, reponame string, bare bool, mirror bool, auth *Auth) error {
 	args := []string{"clone", url, reponame}
 	if bare {
@@ -129,6 +177,76 @@ func (g GitCmd) Fetch(path string, auth *Auth) error {
 	args := []string{"-C", path, "fetch", "--all", "--tags"}
 	cmd := g.Command(context.Background(), auth, args...)
 	return run(cmd, auth)
+}
+
+func (g GitCmd) FetchRefs(path string, auth *Auth) error {
+	_, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	args := []string{"-C", path, "fetch", "origin", "+refs/*:refs/*", "--force"}
+	cmd := g.Command(context.Background(), auth, args...)
+	return run(cmd, auth)
+}
+
+func (g GitCmd) TrackRemoteBranches(path string) error {
+	_, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+
+	output, err := runOutput(
+		g.Command(context.Background(), nil, "-C", path, "for-each-ref", "--format=%(refname:short)", "refs/remotes/origin"),
+		nil,
+	)
+	if err != nil {
+		return err
+	}
+
+	for _, remoteBranch := range strings.Split(strings.TrimSpace(output), "\n") {
+		if remoteBranch == "" || remoteBranch == "origin/HEAD" {
+			continue
+		}
+
+		branch, ok := strings.CutPrefix(remoteBranch, "origin/")
+		if !ok || branch == "" {
+			continue
+		}
+
+		existsCmd := g.Command(context.Background(), nil, "-C", path, "show-ref", "--verify", "--quiet", fmt.Sprintf("refs/heads/%s", branch))
+		if existsCmd.Run() == nil {
+			continue
+		}
+
+		if err := run(g.Command(context.Background(), nil, "-C", path, "branch", "--track", branch, remoteBranch), nil); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func (g GitCmd) SanitizeRemote(path, cleanURL string) error {
+	if cleanURL == "" {
+		return nil
+	}
+	if _, err := os.Stat(path); err != nil {
+		return err
+	}
+
+	output, err := runOutput(g.Command(context.Background(), nil, "-C", path, "remote", "get-url", "--all", "origin"), nil)
+	if err != nil {
+		//nolint:nilerr // Missing origin remote is a no-op, matching sanitizeRemote.
+		return nil
+	}
+
+	for _, u := range strings.Split(strings.TrimSpace(output), "\n") {
+		if (strings.HasPrefix(u, "http://") || strings.HasPrefix(u, "https://")) && strings.Contains(u, "@") {
+			return run(g.Command(context.Background(), nil, "-C", path, "remote", "set-url", "origin", cleanURL), nil)
+		}
+	}
+
+	return nil
 }
 
 func (g GitCmd) LFSFetch(path string, auth *Auth) error {
