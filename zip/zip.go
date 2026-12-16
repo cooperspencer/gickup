@@ -87,6 +87,15 @@ func Zip(repository string, tozip []string) error {
 		}
 	}
 
+	// The writer buffers its output and writes the central directory on Close,
+	// so the archive is only complete once both closes succeed.
+	if err := w.Close(); err != nil {
+		return err
+	}
+	if err := file.Close(); err != nil {
+		return err
+	}
+
 	for _, dir := range tozip {
 		err = os.RemoveAll(dir)
 		if err != nil {

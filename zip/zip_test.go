@@ -242,3 +242,33 @@ func TestZipRestoresBareRepositoryWithPackedRefs(t *testing.T) {
 		t.Fatalf("restored refs = %q, want %q", got, wantRefs)
 	}
 }
+
+func TestZipKeepsSourcesWhenArchiveCannotBeWritten(t *testing.T) {
+	t.Parallel()
+
+	if _, err := os.Stat("/dev/full"); err != nil {
+		t.Skip("needs /dev/full")
+	}
+
+	root := t.TempDir()
+	repoDir := filepath.Join(root, "repo")
+	if err := os.MkdirAll(repoDir, 0o755); err != nil {
+		t.Fatalf("mkdir repo: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, "README.md"), []byte("repo data"), 0o644); err != nil {
+		t.Fatalf("write repo file: %v", err)
+	}
+	// Every write to /dev/full fails with ENOSPC, like a disk that fills up
+	// while the archive is being finished.
+	if err := os.Symlink("/dev/full", repoDir+".zip"); err != nil {
+		t.Fatalf("symlink archive: %v", err)
+	}
+
+	if err := Zip(repoDir, []string{repoDir}); err == nil {
+		t.Fatal("Zip() error = nil, want the write error")
+	}
+
+	if _, err := os.Stat(filepath.Join(repoDir, "README.md")); err != nil {
+		t.Fatalf("sources were removed although the archive was not written: %v", err)
+	}
+}
