@@ -6,6 +6,7 @@ package local
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/cooperspencer/gickup/logger"
 	"github.com/cooperspencer/gickup/types"
+	"github.com/go-git/go-git/v5/plumbing/transport"
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 )
@@ -470,5 +472,216 @@ func TestLocallyDryRunWithMissingDestinationDirSucceeds(t *testing.T) {
 	}
 	if _, err := os.Stat(l.Path); !os.IsNotExist(err) {
 		t.Fatalf("dry run should not create destination dir, err=%v", err)
+	}
+}
+
+func runGitOut(t *testing.T, git, dir string, args ...string) string {
+	t.Helper()
+
+	cmd := exec.CommandContext(context.Background(), git, args...)
+	cmd.Dir = dir
+
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+
+	return strings.TrimSpace(string(out))
+}
+
+func newSHA256Remote(t *testing.T, git string, withCommit bool) (string, string, string) {
+	t.Helper()
+
+	root := t.TempDir()
+	remoteDir := filepath.Join(root, "remote-sha256.git")
+	workDir := filepath.Join(root, "work")
+
+	runGit(t, git, "", "init", "--bare", "--object-format=sha256", "-q", remoteDir)
+	runGit(t, git, "", "-C", remoteDir, "symbolic-ref", "HEAD", "refs/heads/main")
+
+	if withCommit {
+		runGit(t, git, "", "init", "-b", "main", "--object-format=sha256", "-q", workDir)
+		if err := os.WriteFile(filepath.Join(workDir, "README.md"), []byte("hello sha256\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runGit(t, git, workDir, "add", ".")
+		runGit(t, git, workDir, "commit", "-q", "-m", "initial sha256")
+		runGit(t, git, workDir, "tag", "v1.0.0")
+		runGit(t, git, workDir, "push", "-q", remoteDir, "HEAD:refs/heads/main", "--tags")
+		runGit(t, git, workDir, "checkout", "-q", "-b", "feature")
+		if err := os.WriteFile(filepath.Join(workDir, "feature.txt"), []byte("branch\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runGit(t, git, workDir, "add", ".")
+		runGit(t, git, workDir, "commit", "-q", "-m", "feature commit")
+		runGit(t, git, workDir, "push", "-q", remoteDir, "HEAD:refs/heads/feature")
+		runGit(t, git, workDir, "checkout", "-q", "main")
+	}
+
+	return "file://" + remoteDir, remoteDir, workDir
+}
+
+//nolint:paralleltest // Mutates globals.
+func TestLocallyGitCMDClonesAndUpdatesSHA256Repos(t *testing.T) {
+	modes := []struct {
+		name   string
+		bare   bool
+		mirror bool
+	}{
+		{name: "mirror", bare: true, mirror: true},
+		{name: "bare", bare: true, mirror: false},
+		{name: "regular", bare: false, mirror: false},
+	}
+
+	for _, mode := range modes {
+		t.Run(mode.name, func(t *testing.T) {
+			git := requireGit(t)
+			url, remoteDir, workDir := newSHA256Remote(t, git, true)
+			l := types.Local{
+				Path:       t.TempDir(),
+				Structured: true,
+				Bare:       mode.bare,
+				Mirror:     mode.mirror,
+				GitCMD:     true,
+			}
+			buf := captureLogs(t)
+
+			if !Locally(testRepo(url), l, false) {
+				t.Fatalf("initial clone failed, logs:\n%s", buf)
+			}
+
+			targetName := "example.com/owner/repo"
+			if mode.bare || mode.mirror {
+				targetName += ".git"
+			}
+			clonePath := filepath.Join(l.Path, targetName)
+
+			if got := runGitOut(t, git, clonePath, "rev-parse", "--show-object-format"); got != "sha256" {
+				t.Fatalf("object format = %q, want sha256", got)
+			}
+
+			// Push a second commit on main and verify update picks it up.
+			if err := os.WriteFile(filepath.Join(workDir, "README.md"), []byte("updated sha256\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			runGit(t, git, workDir, "commit", "-q", "-am", "second commit")
+			runGit(t, git, workDir, "push", "-q", remoteDir, "HEAD:refs/heads/main")
+
+			if !Locally(testRepo(url), l, false) {
+				t.Fatalf("update failed, logs:\n%s", buf)
+			}
+
+			if got := runGitOut(t, git, clonePath, "rev-list", "--count", "refs/heads/main"); got != "2" {
+				t.Fatalf("main commit count after update = %q, want 2", got)
+			}
+			if got := runGitOut(t, git, clonePath, "rev-list", "--count", "refs/heads/feature"); got != "2" {
+				t.Fatalf("feature commit count = %q, want 2", got)
+			}
+			if code := logger.GetExitCode(); code != 0 {
+				t.Fatalf("exit code = %d, want 0, logs:\n%s", code, buf)
+			}
+		})
+	}
+}
+
+//nolint:paralleltest // Mutates globals.
+func TestLocallyGitCMDEmptyRemoteAndNotFoundParity(t *testing.T) {
+	t.Run("empty remote on initial clone is warning", func(t *testing.T) {
+		git := requireGit(t)
+		url, _, _ := newSHA256Remote(t, git, false)
+		l := testLocal(t, false)
+		l.GitCMD = true
+		buf := captureLogs(t)
+
+		Locally(testRepo(url), l, false)
+
+		if code := logger.GetExitCode(); code != 0 {
+			t.Errorf("exit code = %d, want 0, logs:\n%s", code, buf)
+		}
+		if len(logLines(buf, "warn")) == 0 {
+			t.Errorf("expected warning for empty remote, logs:\n%s", buf)
+		}
+	})
+
+	t.Run("remote emptied after clone is error", func(t *testing.T) {
+		git := requireGit(t)
+		url, remoteDir, _ := newSHA256Remote(t, git, true)
+		l := testLocal(t, false)
+		l.GitCMD = true
+		buf := captureLogs(t)
+
+		if !Locally(testRepo(url), l, false) {
+			t.Fatalf("initial SHA-256 backup failed, logs:\n%s", buf)
+		}
+
+		if err := os.RemoveAll(remoteDir); err != nil {
+			t.Fatal(err)
+		}
+		runGit(t, git, "", "init", "--bare", "--object-format=sha256", "-q", remoteDir)
+
+		got := Locally(testRepo(url), l, false)
+		assertFailureLogged(t, buf, got, "remote repository is empty")
+	})
+
+	t.Run("missing repository fails without retries", func(t *testing.T) {
+		requireGit(t)
+		missing := "file://" + filepath.Join(t.TempDir(), "missing.git")
+		l := testLocal(t, false)
+		l.GitCMD = true
+		buf := captureLogs(t)
+
+		got := Locally(testRepo(missing), l, false)
+		assertFailureLogged(t, buf, got)
+
+		for _, line := range logLines(buf, "warn") {
+			if strings.Contains(line, "retry") {
+				t.Errorf("expected fail-fast for missing repo, got retry warning: %s", line)
+			}
+		}
+	})
+}
+
+//nolint:paralleltest // Mutates git environment via requireGit.
+func TestTempCloneAndRemotePushWithGitSupportsSHA256(t *testing.T) {
+	git := requireGit(t)
+	url, _, _ := newSHA256Remote(t, git, true)
+
+	// Bare temp clone (used by S3 / AzureBlob / WebDAV).
+	bareDir := filepath.Join(t.TempDir(), "bare.git")
+	if err := TempCloneBareWithGit(testRepo(url), bareDir); err != nil {
+		t.Fatalf("TempCloneBareWithGit() error = %v", err)
+	}
+	if got := runGitOut(t, git, bareDir, "rev-parse", "--show-object-format"); got != "sha256" {
+		t.Fatalf("bare temp clone object format = %q, want sha256", got)
+	}
+	if got := runGitOut(t, git, bareDir, "tag"); got != "v1.0.0" {
+		t.Fatalf("bare temp clone tags = %q, want v1.0.0", got)
+	}
+
+	// Empty SHA-256 repo returns ErrEmptyRemoteRepository.
+	emptyURL, _, _ := newSHA256Remote(t, git, false)
+	if err := TempCloneBareWithGit(testRepo(emptyURL), filepath.Join(t.TempDir(), "empty.git")); !errors.Is(err, transport.ErrEmptyRemoteRepository) {
+		t.Fatalf("TempCloneBareWithGit(empty) error = %v, want ErrEmptyRemoteRepository", err)
+	}
+
+	// Working-tree temp clone + remote push (used by forge mirrors).
+	workClone := filepath.Join(t.TempDir(), "mirror-work")
+	if err := TempCloneWithGit(testRepo(url), workClone); err != nil {
+		t.Fatalf("TempCloneWithGit() error = %v", err)
+	}
+
+	destDir := filepath.Join(t.TempDir(), "dest-sha256.git")
+	runGit(t, git, "", "init", "--bare", "--object-format=sha256", "-q", destDir)
+
+	if err := CreateRemotePushWithGit(workClone, types.GenRepo{Force: true}, "file://"+destDir, "", false); err != nil {
+		t.Fatalf("CreateRemotePushWithGit() error = %v", err)
+	}
+
+	branches := runGitOut(t, git, destDir, "for-each-ref", "--format=%(refname)", "refs/heads")
+	if !strings.Contains(branches, "refs/heads/main") || !strings.Contains(branches, "refs/heads/feature") {
+		t.Fatalf("pushed branches = %q, want main and feature", branches)
+	}
+	if tags := runGitOut(t, git, destDir, "tag"); tags != "v1.0.0" {
+		t.Fatalf("pushed tags = %q, want v1.0.0", tags)
 	}
 }

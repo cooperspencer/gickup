@@ -202,6 +202,31 @@ func substituteHomeForTildeInPath(path string) string {
 	return path
 }
 
+func tempClone(repo types.Repo, tempdir string, useGit bool) (*git.Repository, error) {
+	if useGit {
+		return nil, local.TempCloneWithGit(repo, tempdir)
+	}
+
+	return local.TempClone(repo, tempdir)
+}
+
+func tempCloneBare(repo types.Repo, tempdir string, useGit bool) error {
+	if useGit {
+		return local.TempCloneBareWithGit(repo, tempdir)
+	}
+
+	_, err := local.TempCloneBare(repo, tempdir)
+	return err
+}
+
+func createRemotePush(repo *git.Repository, repoPath string, destination types.GenRepo, url, token string, lfs, useGit bool) error {
+	if useGit {
+		return local.CreateRemotePushWithGit(repoPath, destination, url, token, lfs)
+	}
+
+	return local.CreateRemotePush(repo, destination, url, token, lfs)
+}
+
 func backup(repos []types.Repo, conf *types.Conf) {
 	checkedPaths := map[string]bool{}
 	currentDateDir := time.Now().Format("2006-01-02") + "/"
@@ -230,6 +255,7 @@ func backup(repos []types.Repo, conf *types.Conf) {
 
 			repotime := time.Now()
 			status := 0
+			d.GitCMD = d.GitCMD || conf.GitCMD
 			if local.Locally(r, d, cli.Dry) {
 				prometheus.RepoTime.WithLabelValues(r.Hoster, r.Name, r.Owner, "local", d.Path).Set(time.Since(repotime).Seconds())
 				status = 1
@@ -278,7 +304,7 @@ func backup(repos []types.Repo, conf *types.Conf) {
 					repoCopy.Name = repoName
 					repoCopy.Origin.LFS = d.LFS
 					tempClonePath := path.Join(tempdir, repoName)
-					_, err = local.TempCloneBare(repoCopy, tempClonePath)
+					err = tempCloneBare(repoCopy, tempClonePath, conf.GitCMD)
 					if err != nil {
 						switch {
 						case errors.Is(err, git.NoErrAlreadyUpToDate):
@@ -409,7 +435,7 @@ func backup(repos []types.Repo, conf *types.Conf) {
 
 					repoCopy.Name = repoName
 					tempClonePath := path.Join(tempdir, repoName)
-					_, err = local.TempCloneBare(repoCopy, tempClonePath)
+					err = tempCloneBare(repoCopy, tempClonePath, conf.GitCMD)
 					if err != nil {
 						switch {
 						case errors.Is(err, git.NoErrAlreadyUpToDate):
@@ -500,7 +526,7 @@ func backup(repos []types.Repo, conf *types.Conf) {
 
 					repoCopy.Name = repoName
 					tempClonePath := path.Join(tempdir, repoName)
-					_, err = local.TempCloneBare(repoCopy, tempClonePath)
+					err = tempCloneBare(repoCopy, tempClonePath, conf.GitCMD)
 					if err != nil {
 						switch {
 						case errors.Is(err, git.NoErrAlreadyUpToDate):
@@ -581,7 +607,7 @@ func backup(repos []types.Repo, conf *types.Conf) {
 							}
 							defer os.RemoveAll(tempdir)
 
-							temprepo, err := local.TempClone(r, tempdir)
+							temprepo, err := tempClone(r, tempdir, conf.GitCMD)
 							if err != nil {
 								if errors.Is(err, git.NoErrAlreadyUpToDate) {
 									log.Info().
@@ -607,7 +633,7 @@ func backup(repos []types.Repo, conf *types.Conf) {
 								return
 							}
 
-							err = local.CreateRemotePush(temprepo, d, cloneurl, d.GetToken(), r.Origin.LFS)
+							err = createRemotePush(temprepo, tempdir, d, cloneurl, d.GetToken(), r.Origin.LFS, conf.GitCMD)
 							if err != nil {
 								if errors.Is(err, git.NoErrAlreadyUpToDate) {
 									log.Info().
@@ -660,7 +686,7 @@ func backup(repos []types.Repo, conf *types.Conf) {
 							}
 							defer os.RemoveAll(tempdir)
 
-							temprepo, err := local.TempClone(r, tempdir)
+							temprepo, err := tempClone(r, tempdir, conf.GitCMD)
 							if err != nil {
 								if errors.Is(err, git.NoErrAlreadyUpToDate) {
 									log.Info().
@@ -686,7 +712,7 @@ func backup(repos []types.Repo, conf *types.Conf) {
 								return
 							}
 
-							err = local.CreateRemotePush(temprepo, d, cloneurl, d.GetToken(), r.Origin.LFS)
+							err = createRemotePush(temprepo, tempdir, d, cloneurl, d.GetToken(), r.Origin.LFS, conf.GitCMD)
 							if err != nil {
 								if errors.Is(err, git.NoErrAlreadyUpToDate) {
 									log.Info().
@@ -743,7 +769,7 @@ func backup(repos []types.Repo, conf *types.Conf) {
 							}
 							defer os.RemoveAll(tempdir)
 
-							temprepo, err := local.TempClone(r, tempdir)
+							temprepo, err := tempClone(r, tempdir, conf.GitCMD)
 							if err != nil {
 								if errors.Is(err, git.NoErrAlreadyUpToDate) {
 									log.Info().
@@ -769,7 +795,7 @@ func backup(repos []types.Repo, conf *types.Conf) {
 								return
 							}
 
-							err = local.CreateRemotePush(temprepo, d, cloneurl, d.GetToken(), r.Origin.LFS)
+							err = createRemotePush(temprepo, tempdir, d, cloneurl, d.GetToken(), r.Origin.LFS, conf.GitCMD)
 							if err != nil {
 								if errors.Is(err, git.NoErrAlreadyUpToDate) {
 									log.Info().
@@ -826,7 +852,7 @@ func backup(repos []types.Repo, conf *types.Conf) {
 						}
 						defer os.RemoveAll(tempdir)
 
-						temprepo, err := local.TempClone(r, tempdir)
+						temprepo, err := tempClone(r, tempdir, conf.GitCMD)
 						if err != nil {
 							if errors.Is(err, git.NoErrAlreadyUpToDate) {
 								log.Info().
@@ -852,7 +878,7 @@ func backup(repos []types.Repo, conf *types.Conf) {
 							return
 						}
 
-						err = local.CreateRemotePush(temprepo, d, cloneurl, destinationtoken, r.Origin.LFS)
+						err = createRemotePush(temprepo, tempdir, d, cloneurl, destinationtoken, r.Origin.LFS, conf.GitCMD)
 						if err != nil {
 							if errors.Is(err, git.NoErrAlreadyUpToDate) {
 								log.Info().
@@ -904,7 +930,7 @@ func backup(repos []types.Repo, conf *types.Conf) {
 						}
 						defer os.RemoveAll(tempdir)
 
-						temprepo, err := local.TempClone(r, tempdir)
+						temprepo, err := tempClone(r, tempdir, conf.GitCMD)
 						if err != nil {
 							if errors.Is(err, git.NoErrAlreadyUpToDate) {
 								log.Info().
@@ -929,7 +955,7 @@ func backup(repos []types.Repo, conf *types.Conf) {
 							return
 						}
 
-						err = local.CreateRemotePush(temprepo, d, cloneurl, d.GetToken(), r.Origin.LFS)
+						err = createRemotePush(temprepo, tempdir, d, cloneurl, d.GetToken(), r.Origin.LFS, conf.GitCMD)
 						if err != nil {
 							if errors.Is(err, git.NoErrAlreadyUpToDate) {
 								log.Info().
@@ -981,7 +1007,7 @@ func backup(repos []types.Repo, conf *types.Conf) {
 						}
 						defer os.RemoveAll(tempdir)
 
-						temprepo, err := local.TempClone(r, tempdir)
+						temprepo, err := tempClone(r, tempdir, conf.GitCMD)
 						if err != nil {
 							if errors.Is(err, git.NoErrAlreadyUpToDate) {
 								log.Info().
@@ -1006,7 +1032,7 @@ func backup(repos []types.Repo, conf *types.Conf) {
 							return
 						}
 
-						err = local.CreateRemotePush(temprepo, d, cloneurl, d.GetToken(), r.Origin.LFS)
+						err = createRemotePush(temprepo, tempdir, d, cloneurl, d.GetToken(), r.Origin.LFS, conf.GitCMD)
 						if err != nil {
 							if errors.Is(err, git.NoErrAlreadyUpToDate) {
 								log.Info().
@@ -1062,7 +1088,7 @@ func backup(repos []types.Repo, conf *types.Conf) {
 							defer os.RemoveAll(tempdir)
 							repoCopy := r
 							repoCopy.Origin.LFS = r.Origin.LFS || d.LFS
-							temprepo, err := local.TempClone(repoCopy, tempdir)
+							temprepo, err := tempClone(repoCopy, tempdir, conf.GitCMD)
 							if err != nil {
 								if errors.Is(err, git.NoErrAlreadyUpToDate) {
 									log.Info().
@@ -1088,7 +1114,7 @@ func backup(repos []types.Repo, conf *types.Conf) {
 								return
 							}
 
-							err = local.CreateRemotePush(temprepo, d, cloneurl, d.GetToken(), repoCopy.Origin.LFS)
+							err = createRemotePush(temprepo, tempdir, d, cloneurl, d.GetToken(), repoCopy.Origin.LFS, conf.GitCMD)
 							if err != nil {
 								if errors.Is(err, git.NoErrAlreadyUpToDate) {
 									log.Info().
@@ -1142,7 +1168,7 @@ func backup(repos []types.Repo, conf *types.Conf) {
 					}
 
 					defer os.RemoveAll(tempdir)
-					_, err = local.TempClone(r, tempdir)
+					_, err = tempClone(r, tempdir, conf.GitCMD)
 					if err != nil {
 						if errors.Is(err, git.NoErrAlreadyUpToDate) {
 							log.Info().
@@ -1352,17 +1378,7 @@ func playsForever(c *cron.Cron, conffiles []string, confs []*types.Conf) bool {
 			continue
 		}
 
-		for i := 1; i < len(checkconfigs); i++ {
-			inheritMetrics(checkconfigs[i], checkconfigs[0])
-		}
-
-		if checkconfigs[0].HasValidCronSpec() {
-			for num, config := range checkconfigs {
-				if !config.HasValidCronSpec() {
-					checkconfigs[num].Cron = checkconfigs[0].Cron
-				}
-			}
-		}
+		inheritConfigValues(checkconfigs)
 
 		if !cmp.Equal(confs, checkconfigs) {
 			log.Info().Msg("config changed")
@@ -1375,6 +1391,30 @@ func playsForever(c *cron.Cron, conffiles []string, confs []*types.Conf) bool {
 		}
 
 		time.Sleep(5 * time.Second)
+	}
+}
+
+func inheritConfigValues(confs []*types.Conf) {
+	if len(confs) == 0 {
+		return
+	}
+
+	for i := 1; i < len(confs); i++ {
+		inheritMetrics(confs[i], confs[0])
+	}
+
+	if confs[0].HasValidCronSpec() {
+		for num, config := range confs {
+			if !config.HasValidCronSpec() {
+				confs[num].Cron = confs[0].Cron
+			}
+		}
+	}
+
+	if confs[0].GitCMD {
+		for num := range confs {
+			confs[num].GitCMD = true
+		}
 	}
 }
 
@@ -1449,9 +1489,7 @@ func main() {
 				Msg("no valid configuration found")
 		}
 
-		for i := 1; i < len(confs); i++ {
-			inheritMetrics(confs[i], confs[0])
-		}
+		inheritConfigValues(confs)
 
 		logConf := confs[0].Log
 
@@ -1482,10 +1520,6 @@ func main() {
 				Int("destinations", conf.Destination.Count()).
 				Int("pairs", pairs).
 				Msg("Configuration loaded")
-
-			if !conf.HasValidCronSpec() {
-				conf.Cron = confs[0].Cron
-			}
 
 			if conf.HasValidCronSpec() && validcron {
 				conf := conf // https://stackoverflow.com/questions/57095167/how-do-i-create-multiple-cron-function-by-looping-through-a-list

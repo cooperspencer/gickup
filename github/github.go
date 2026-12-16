@@ -169,9 +169,9 @@ func getv4(token, user, instanceURL string, sub zerolog.Logger) []V4Repo {
 	return repos
 }
 
-func addWiki(r github.Repository, repo types.GenRepo, token, hoster string) types.Repo {
+func addWiki(r github.Repository, repo types.GenRepo, token, hoster string, useGit bool) types.Repo {
 	if !(r.GetHasWiki() && repo.Wiki &&
-		types.StatRemoteWithToken(r.GetCloneURL(), r.GetSSHURL(), token, repo)) {
+		types.StatRemoteWithGit(r.GetCloneURL(), r.GetSSHURL(), token, repo, useGit)) {
 		return types.Repo{}
 	}
 
@@ -390,7 +390,7 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 					Issues:      GetIssues(r, client, repo),
 					NoTokenUser: true,
 				})
-				wiki := addWiki(*r, repo, token, hoster)
+				wiki := addWiki(*r, repo, token, hoster, conf.GitCMD)
 				if wiki.Name != "" {
 					repos = append(repos, wiki)
 				}
@@ -414,7 +414,7 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 							Issues:      GetIssues(r, client, repo),
 							NoTokenUser: true,
 						})
-						wiki := addWiki(*r, repo, token, hoster)
+						wiki := addWiki(*r, repo, token, hoster, conf.GitCMD)
 						if wiki.Name != "" {
 							repos = append(repos, wiki)
 						}
@@ -433,7 +433,7 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 						Issues:      GetIssues(r, client, repo),
 						NoTokenUser: true,
 					})
-					wiki := addWiki(*r, repo, token, hoster)
+					wiki := addWiki(*r, repo, token, hoster, conf.GitCMD)
 					if wiki.Name != "" {
 						repos = append(repos, wiki)
 					}

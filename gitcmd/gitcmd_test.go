@@ -3,6 +3,7 @@ package gitcmd
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -35,15 +36,21 @@ func TestWrappersReturnGitStderr(t *testing.T) {
 	dir := t.TempDir()
 
 	calls := map[string]func() error{
-		"Clone":      func() error { return g.Clone("https://example.com/r.git", dir, true, true, nil) },
-		"Pull":       func() error { return g.Pull(true, true, dir, nil) },
-		"Fetch":      func() error { return g.Fetch(dir, nil) },
-		"LFSFetch":   func() error { return g.LFSFetch(dir, nil) },
-		"MirrorPull": func() error { return g.MirrorPull(dir, nil) },
-		"NewRemote":  func() error { return g.NewRemote("origin", "https://example.com/r.git", dir) },
-		"Push":       func() error { return g.Push(dir, "origin", nil) },
-		"Checkout":   func() error { return g.Checkout(dir, "main") },
-		"SSHPush":    func() error { return g.SSHPush(dir, "origin", "/tmp/id_rsa") },
+		"LsRemote": func() error {
+			_, err := g.LsRemote("https://example.com/r.git", nil)
+			return err
+		},
+		"Clone":               func() error { return g.Clone("https://example.com/r.git", dir, true, true, nil) },
+		"Pull":                func() error { return g.Pull(true, true, dir, nil) },
+		"Fetch":               func() error { return g.Fetch(dir, nil) },
+		"FetchRefs":           func() error { return g.FetchRefs(dir, nil) },
+		"TrackRemoteBranches": func() error { return g.TrackRemoteBranches(dir) },
+		"LFSFetch":            func() error { return g.LFSFetch(dir, nil) },
+		"MirrorPull":          func() error { return g.MirrorPull(dir, nil) },
+		"NewRemote":           func() error { return g.NewRemote("origin", "https://example.com/r.git", dir) },
+		"Push":                func() error { return g.Push(dir, "origin", nil) },
+		"Checkout":            func() error { return g.Checkout(dir, "main") },
+		"SSHPush":             func() error { return g.SSHPush(dir, "origin", "/tmp/id_rsa") },
 	}
 
 	for name, call := range calls {
@@ -407,5 +414,152 @@ func TestPushWithOptionsForceAndTags(t *testing.T) {
 	}
 	if !strings.Contains(lines[0], "push --all --force origin") || !strings.Contains(lines[1], "push --tags --force origin") {
 		t.Fatalf("unexpected git push invocations: %v", lines)
+	}
+}
+
+func TestLsRemoteIgnoresStderrWarningsAndRedactsPassword(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("uses shell scripts")
+	}
+
+	dir := t.TempDir()
+	warnScript := filepath.Join(dir, "git-warn")
+	if err := os.WriteFile(warnScript, []byte("#!/bin/sh\necho 'Warning: Permanently added host' >&2\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	g := GitCmd{CMD: warnScript}
+	out, err := g.LsRemote("git@example.com:org/empty.git", nil)
+	if err != nil {
+		t.Fatalf("LsRemote() error = %v", err)
+	}
+	if strings.TrimSpace(out) != "" {
+		t.Fatalf("LsRemote() stdout = %q, want empty string", out)
+	}
+
+	failGit := failingGit(t, "fatal: could not read from https://user:topsecret@example.com/r.git")
+	_, err = failGit.LsRemote("https://example.com/r.git", &Auth{Username: "user", Password: "topsecret"})
+	if err == nil {
+		t.Fatal("expected error from failing LsRemote")
+	}
+	if strings.Contains(err.Error(), "topsecret") {
+		t.Fatalf("password leaked in LsRemote error: %q", err.Error())
+	}
+}
+
+func TestSanitizeRemoteRewritesCredentialURL(t *testing.T) {
+	t.Parallel()
+
+	gitPath, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git is not installed")
+	}
+
+	dir := t.TempDir()
+	runRealGit := func(args ...string) string {
+		t.Helper()
+		cmd := exec.CommandContext(context.Background(), gitPath, args...)
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+
+	runRealGit("init", "--bare", "--object-format=sha256", "-q", dir)
+	runRealGit("-C", dir, "remote", "add", "origin", "https://xyz:old-token@example.com/org/repo.git")
+
+	g := GitCmd{CMD: gitPath}
+	if err := g.SanitizeRemote(dir, "https://example.com/org/repo.git"); err != nil {
+		t.Fatalf("SanitizeRemote() error = %v", err)
+	}
+
+	got := runRealGit("-C", dir, "remote", "get-url", "origin")
+	if got != "https://example.com/org/repo.git" {
+		t.Fatalf("origin URL = %q, want clean URL", got)
+	}
+}
+
+func TestTrackRemoteBranchesAndFetchRefsWithSHA256(t *testing.T) {
+	t.Parallel()
+
+	gitPath, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git is not installed")
+	}
+
+	runRealGit := func(dir string, args ...string) string {
+		t.Helper()
+		cmd := exec.CommandContext(context.Background(), gitPath, args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(),
+			"GIT_CONFIG_GLOBAL="+os.DevNull,
+			"GIT_CONFIG_NOSYSTEM=1",
+			"GIT_AUTHOR_NAME=test",
+			"GIT_AUTHOR_EMAIL=test@example.com",
+			"GIT_COMMITTER_NAME=test",
+			"GIT_COMMITTER_EMAIL=test@example.com",
+		)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+
+	root := t.TempDir()
+	remoteDir := filepath.Join(root, "remote.git")
+	workDir := filepath.Join(root, "work")
+	runRealGit("", "init", "--bare", "--object-format=sha256", "-q", remoteDir)
+	runRealGit("", "init", "-b", "main", "--object-format=sha256", "-q", workDir)
+	if err := os.WriteFile(filepath.Join(workDir, "README.md"), []byte("v1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runRealGit(workDir, "add", ".")
+	runRealGit(workDir, "commit", "-q", "-m", "init")
+	runRealGit(workDir, "push", "-q", remoteDir, "HEAD:refs/heads/main")
+	runRealGit(workDir, "checkout", "-q", "-b", "feature")
+	if err := os.WriteFile(filepath.Join(workDir, "feature.txt"), []byte("feat\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runRealGit(workDir, "add", ".")
+	runRealGit(workDir, "commit", "-q", "-m", "feature")
+	runRealGit(workDir, "push", "-q", remoteDir, "HEAD:refs/heads/feature")
+	runRealGit("", "-C", remoteDir, "symbolic-ref", "HEAD", "refs/heads/main")
+
+	g := GitCmd{CMD: gitPath}
+
+	// Regular clone + TrackRemoteBranches creates local branch for feature.
+	cloneDir := filepath.Join(root, "clone")
+	if err := g.Clone("file://"+remoteDir, cloneDir, false, false, nil); err != nil {
+		t.Fatalf("Clone() error = %v", err)
+	}
+	if err := g.TrackRemoteBranches(cloneDir); err != nil {
+		t.Fatalf("TrackRemoteBranches() error = %v", err)
+	}
+	branches := runRealGit(cloneDir, "branch", "--format=%(refname:short)")
+	if !strings.Contains(branches, "main") || !strings.Contains(branches, "feature") {
+		t.Fatalf("local branches = %q, want both main and feature", branches)
+	}
+
+	// Bare clone + new commit + FetchRefs updates refs/heads/main.
+	bareDir := filepath.Join(root, "bare.git")
+	if err := g.Clone("file://"+remoteDir, bareDir, true, false, nil); err != nil {
+		t.Fatalf("bare Clone() error = %v", err)
+	}
+	runRealGit(workDir, "checkout", "-q", "main")
+	if err := os.WriteFile(filepath.Join(workDir, "README.md"), []byte("v2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runRealGit(workDir, "commit", "-q", "-am", "v2")
+	runRealGit(workDir, "push", "-q", remoteDir, "HEAD:refs/heads/main")
+
+	if err := g.FetchRefs(bareDir, nil); err != nil {
+		t.Fatalf("FetchRefs() error = %v", err)
+	}
+	if got := runRealGit(bareDir, "rev-list", "--count", "refs/heads/main"); got != "2" {
+		t.Fatalf("bare main commit count = %q, want 2", got)
 	}
 }

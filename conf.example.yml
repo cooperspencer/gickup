@@ -1,5 +1,7 @@
 # yaml-language-server: $schema=https://raw.githubusercontent.com/cooperspencer/gickup/refs/heads/main/gickup_spec.json
 
+gitcmd: false # use the git command instead of go-git for clone, fetch, pull, and push operations (required for SHA-256 repos)
+
 source:
   github:
     - token: some-token
@@ -350,6 +352,7 @@ destination:
       bare: true # clone the repositories as bare
       mirror: true # create mirror clones
       lfs: true # clone lfs repos, !! ATTENTION !! git and git-lfs must be installed on the system!
+      gitcmd: false # use the git command instead of go-git for this local destination
   radicle:
     # rad reads the environment itself: RAD_HOME selects which radicle profile to
     # mirror into (defaults to ~/.radicle), and RAD_PASSPHRASE unlocks its key if

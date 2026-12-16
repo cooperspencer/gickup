@@ -59,12 +59,30 @@ func toGitCmdAuth(auth transport.AuthMethod) *gitcmd.Auth {
 	return nil
 }
 
+func repoGitCmdAuth(repo types.Repo, auth transport.AuthMethod) *gitcmd.Auth {
+	if repo.Origin.SSH {
+		if repo.Origin.SSHKey == "" {
+			return nil
+		}
+		return &gitcmd.Auth{SSHKey: repo.Origin.SSHKey}
+	}
+	return toGitCmdAuth(auth)
+}
+
+func newGitCmd(lfs bool) (gitcmd.GitCmd, error) {
+	if lfs {
+		return gitcmd.NewLFS()
+	}
+	return gitcmd.New()
+}
+
 // Locally TODO.
 func Locally(repo types.Repo, l types.Local, dry bool) bool {
 	sub := logger.CreateSubLogger("stage", "locally", "path", l.Path)
+	useGit := l.LFS || l.GitCMD
 	var gitc gitcmd.GitCmd
-	if l.LFS {
-		g, err := gitcmd.New()
+	if useGit {
+		g, err := newGitCmd(l.LFS)
 		if err != nil {
 			sub.Error().
 				Msg(err.Error())
@@ -115,17 +133,19 @@ func Locally(repo types.Repo, l types.Local, dry bool) bool {
 
 	switch {
 	case repo.Origin.SSH:
-		if repo.Origin.SSHKey == "" {
-			home := os.Getenv("HOME")
-			repo.Origin.SSHKey = path.Join(home, ".ssh", "id_rsa")
-		}
+		if !useGit {
+			if repo.Origin.SSHKey == "" {
+				home := os.Getenv("HOME")
+				repo.Origin.SSHKey = path.Join(home, ".ssh", "id_rsa")
+			}
 
-		auth, err = ssh.NewPublicKeysFromFile("git", repo.Origin.SSHKey, "")
-		if err != nil {
-			sub.Error().
-				Msg(err.Error())
+			auth, err = ssh.NewPublicKeysFromFile("git", repo.Origin.SSHKey, "")
+			if err != nil {
+				sub.Error().
+					Msg(err.Error())
 
-			return false
+				return false
+			}
 		}
 	case repo.Token != "":
 		auth = tokenAuth(repo)
@@ -399,79 +419,98 @@ func sanitizeRemote(r *git.Repository, cleanURL string) error {
 }
 
 func updateRepository(repo types.Repo, auth transport.AuthMethod, dry bool, l types.Local, gitc gitcmd.GitCmd, sub zerolog.Logger) error {
-	r, err := git.PlainOpen(filepath.Join(l.Path, repo.Name))
+	if dry {
+		return nil
+	}
+
+	repoPath := filepath.Join(l.Path, repo.Name)
+	useGit := l.LFS || l.GitCMD
+
+	if useGit {
+		if _, err := os.Stat(repoPath); err != nil {
+			return err
+		}
+
+		cmdAuth := repoGitCmdAuth(repo, auth)
+
+		if !repo.Origin.SSH && repo.URL != "" {
+			if err := gitc.SanitizeRemote(repoPath, repo.URL); err != nil {
+				sub.Warn().Str("repo", repo.Name).Msgf("could not sanitize remote: %s", err)
+			}
+		}
+
+		// `git fetch` exits 0 against a remote that was emptied, so ask for the refs.
+		// Only the empty-remote answer counts here; any other listing error is left
+		// to the fetch below to decide.
+		remoteURL := repo.URL
+		if repo.Origin.SSH {
+			remoteURL = repo.SSHURL
+		}
+
+		if listErr := listRemoteWithGit(gitc, remoteURL, cmdAuth); errors.Is(listErr, transport.ErrEmptyRemoteRepository) {
+			return listErr
+		}
+
+		sub.Info().
+			Msgf("pulling %s", types.Green(repo.Name))
+
+		if err := gitc.Pull(l.Bare, l.Mirror, repoPath, cmdAuth); err != nil {
+			return err
+		}
+
+		if l.Bare && !l.Mirror {
+			if err := gitc.FetchRefs(repoPath, cmdAuth); err != nil {
+				return err
+			}
+		}
+
+		if !l.Bare && !l.Mirror {
+			if err := gitc.TrackRemoteBranches(repoPath); err != nil {
+				return err
+			}
+		}
+
+		if l.LFS && (l.Bare || l.Mirror) {
+			sub.Info().
+				Msgf("fetching lfs files for %s", types.Green(repo.Name))
+
+			if err := gitc.LFSFetch(repoPath, cmdAuth); err != nil {
+				return err
+			}
+		}
+
+		return nil
+	}
+
+	r, err := git.PlainOpen(repoPath)
 	if err != nil {
 		return err
 	}
 
-	if !dry {
-		if l.LFS {
-			_, err = os.Stat(filepath.Join(l.Path, repo.Name))
-			if err != nil {
-				return err
-			}
-
-			if !repo.Origin.SSH && repo.URL != "" {
-				if err := sanitizeRemote(r, repo.URL); err != nil {
-					sub.Warn().Str("repo", repo.Name).Msgf("could not sanitize remote: %s", err)
-				}
-			}
-
-			// `git fetch` exits 0 against a remote that was emptied, so ask for the refs.
-			// Only the empty-remote answer counts here; any other listing error is left
-			// to the fetch below to decide.
-			remoteURL := repo.URL
-			if repo.Origin.SSH {
-				remoteURL = repo.SSHURL
-			}
-
-			if listErr := listRemote(remoteURL, auth); errors.Is(listErr, transport.ErrEmptyRemoteRepository) {
-				return listErr
-			}
-
-			sub.Info().
-				Msgf("pulling %s", types.Green(repo.Name))
-
-			err = gitc.Pull(l.Bare, l.Mirror, filepath.Join(l.Path, repo.Name), toGitCmdAuth(auth))
-			if err != nil {
-				return err
-			}
-
-			if l.Bare || l.Mirror {
-				sub.Info().
-					Msgf("fetching lfs files for %s", types.Green(repo.Name))
-
-				err = gitc.LFSFetch(filepath.Join(l.Path, repo.Name), toGitCmdAuth(auth))
-				if err != nil {
-					return err
-				}
-			}
-		} else {
-			// fetch to see if there are any unpullable commits, for example a force push
-			err = r.Fetch(&git.FetchOptions{Auth: auth, RemoteName: "origin"})
-			if err != nil && !errors.Is(err, git.NoErrAlreadyUpToDate) {
-				return err
-			}
-			sub.Info().
-				Msgf("pulling %s", types.Green(repo.Name))
-			if !l.Bare && !l.Mirror {
-				w, worktreeErr := r.Worktree()
-				if worktreeErr != nil && !errors.Is(worktreeErr, git.NoErrAlreadyUpToDate) {
-					return worktreeErr
-				}
-				err = w.Pull(&git.PullOptions{Auth: auth, RemoteName: "origin", SingleBranch: false})
-				if err != nil && !errors.Is(err, git.NoErrAlreadyUpToDate) {
-					return err
-				}
-			}
-			// if everything was ok, fetch everything
-			err = r.Fetch(&git.FetchOptions{Auth: auth, RemoteName: "origin", RefSpecs: []config.RefSpec{"+refs/*:refs/*"}})
-			if err != nil {
-				return err
-			}
+	// fetch to see if there are any unpullable commits, for example a force push
+	err = r.Fetch(&git.FetchOptions{Auth: auth, RemoteName: "origin"})
+	if err != nil && !errors.Is(err, git.NoErrAlreadyUpToDate) {
+		return err
+	}
+	sub.Info().
+		Msgf("pulling %s", types.Green(repo.Name))
+	if !l.Bare && !l.Mirror {
+		w, worktreeErr := r.Worktree()
+		if worktreeErr != nil && !errors.Is(worktreeErr, git.NoErrAlreadyUpToDate) {
+			return worktreeErr
+		}
+		err = w.Pull(&git.PullOptions{Auth: auth, RemoteName: "origin", SingleBranch: false})
+		if err != nil && !errors.Is(err, git.NoErrAlreadyUpToDate) {
+			return err
 		}
 	}
-	return err
+	// if everything was ok, fetch everything
+	err = r.Fetch(&git.FetchOptions{Auth: auth, RemoteName: "origin", RefSpecs: []config.RefSpec{"+refs/*:refs/*"}})
+	if err != nil {
+		return err
+	}
+
+	return nil
 }
 
 // listRemote asks the remote for its refs without fetching anything.
@@ -488,30 +527,85 @@ func listRemote(url string, auth transport.AuthMethod) error {
 	return err
 }
 
+// listRemoteWithGit asks the remote for its refs via `git ls-remote`, avoiding
+// go-git's pkt-line parser so SHA-256 and other modern git formats work.
+func listRemoteWithGit(gitc gitcmd.GitCmd, url string, auth *gitcmd.Auth) error {
+	out, err := gitc.LsRemote(url, auth)
+	if err != nil {
+		lower := strings.ToLower(err.Error())
+		if strings.Contains(lower, "repository not found") || strings.Contains(lower, "does not appear to be a git repository") {
+			return fmt.Errorf("%w: %w", transport.ErrRepositoryNotFound, err)
+		}
+		return err
+	}
+	if strings.TrimSpace(out) == "" {
+		return transport.ErrEmptyRemoteRepository
+	}
+	return nil
+}
+
 func cloneRepository(repo types.Repo, auth transport.AuthMethod, dry bool, l types.Local, gitc gitcmd.GitCmd, sub zerolog.Logger) error {
 	if dry {
 		return nil
 	}
 
+	useGit := l.LFS || l.GitCMD
 	url := repo.URL
 	if repo.Origin.SSH {
 		url = repo.SSHURL
-		site := types.Site{}
+		if !useGit {
+			site := types.Site{}
 
-		err := site.GetValues(url)
-		if err != nil {
+			err := site.GetValues(url)
+			if err != nil {
+				return err
+			}
+
+			sshAuth, err := goph.Key(repo.Origin.SSHKey, "")
+			if err != nil {
+				return err
+			}
+
+			err = testSSHConnection(site, sshAuth)
+			if err != nil {
+				return err
+			}
+		}
+	}
+
+	if useGit {
+		cmdAuth := repoGitCmdAuth(repo, auth)
+		if err := listRemoteWithGit(gitc, url, cmdAuth); err != nil {
 			return err
 		}
 
-		sshAuth, err := goph.Key(repo.Origin.SSHKey, "")
-		if err != nil {
+		repoPath := filepath.Join(l.Path, repo.Name)
+		if err := gitc.Clone(url, repoPath, l.Bare, l.Mirror, cmdAuth); err != nil {
 			return err
 		}
 
-		err = testSSHConnection(site, sshAuth)
-		if err != nil {
-			return err
+		if l.Bare && !l.Mirror {
+			if err := gitc.FetchRefs(repoPath, cmdAuth); err != nil {
+				return err
+			}
 		}
+
+		if !l.Bare && !l.Mirror {
+			if err := gitc.TrackRemoteBranches(repoPath); err != nil {
+				return err
+			}
+		}
+
+		if l.LFS && (l.Bare || l.Mirror) {
+			sub.Info().
+				Msgf("fetching lfs files for %s", types.Green(repo.Name))
+
+			if err := gitc.LFSFetch(repoPath, cmdAuth); err != nil {
+				return err
+			}
+		}
+
+		return nil
 	}
 
 	err := listRemote(url, auth)
@@ -519,40 +613,23 @@ func cloneRepository(repo types.Repo, auth transport.AuthMethod, dry bool, l typ
 		return err
 	}
 
-	if l.LFS {
-		err = gitc.Clone(url, filepath.Join(l.Path, repo.Name), l.Bare, l.Mirror, toGitCmdAuth(auth))
-		if err != nil {
-			return err
-		}
-
-		if l.Bare || l.Mirror {
-			sub.Info().
-				Msgf("fetching lfs files for %s", types.Green(repo.Name))
-
-			err = gitc.LFSFetch(filepath.Join(l.Path, repo.Name), toGitCmdAuth(auth))
-			if err != nil {
-				return err
-			}
-		}
-	} else {
-		r := &git.Repository{}
-		r, err = git.PlainClone(filepath.Join(l.Path, repo.Name), l.Bare, &git.CloneOptions{
-			URL:          url,
-			Auth:         auth,
-			SingleBranch: false,
-			Mirror:       l.Mirror,
-		})
-		if err != nil {
-			return err
-		}
-		err = r.Fetch(&git.FetchOptions{
-			RefSpecs: []config.RefSpec{"refs/*:refs/*"},
-			Auth:     auth,
-			Force:    true,
-		})
-		if errors.Is(err, git.NoErrAlreadyUpToDate) {
-			err = nil
-		}
+	r := &git.Repository{}
+	r, err = git.PlainClone(filepath.Join(l.Path, repo.Name), l.Bare, &git.CloneOptions{
+		URL:          url,
+		Auth:         auth,
+		SingleBranch: false,
+		Mirror:       l.Mirror,
+	})
+	if err != nil {
+		return err
+	}
+	err = r.Fetch(&git.FetchOptions{
+		RefSpecs: []config.RefSpec{"refs/*:refs/*"},
+		Auth:     auth,
+		Force:    true,
+	})
+	if errors.Is(err, git.NoErrAlreadyUpToDate) {
+		err = nil
 	}
 
 	return err
@@ -601,6 +678,72 @@ func TempCloneBare(repo types.Repo, tempdir string) (*git.Repository, error) {
 	return tempCloneBase(repo, tempdir, true)
 }
 
+func TempCloneWithGit(repo types.Repo, tempdir string) error {
+	return tempCloneWithGit(repo, tempdir, false)
+}
+
+func TempCloneBareWithGit(repo types.Repo, tempdir string) error {
+	return tempCloneWithGit(repo, tempdir, true)
+}
+
+func tempCloneWithGit(repo types.Repo, tempdir string, isBare bool) error {
+	cloneURL := repo.URL
+	var cmdAuth *gitcmd.Auth
+
+	switch {
+	case repo.Origin.SSH:
+		cloneURL = repo.SSHURL
+		if repo.Origin.SSHKey != "" {
+			cmdAuth = &gitcmd.Auth{SSHKey: repo.Origin.SSHKey}
+		}
+	case repo.Token != "":
+		cmdAuth = toGitCmdAuth(tokenAuth(repo))
+	case repo.Origin.Username != "" && repo.Origin.Password != "":
+		cmdAuth = &gitcmd.Auth{
+			Username: repo.Origin.Username,
+			Password: repo.Origin.Password,
+		}
+	}
+
+	gitc, err := newGitCmd(repo.Origin.LFS)
+	if err != nil {
+		return err
+	}
+
+	if err := listRemoteWithGit(gitc, cloneURL, cmdAuth); err != nil {
+		return err
+	}
+
+	if err := gitc.Clone(cloneURL, tempdir, isBare, false, cmdAuth); err != nil {
+		return err
+	}
+
+	if isBare {
+		if err := gitc.FetchRefs(tempdir, cmdAuth); err != nil {
+			return err
+		}
+	} else {
+		if err := gitc.Fetch(tempdir, cmdAuth); err != nil {
+			return err
+		}
+		if err := gitc.TrackRemoteBranches(tempdir); err != nil {
+			return err
+		}
+	}
+
+	if repo.Origin.LFS {
+		logSub := logger.CreateSubLogger("stage", "tempclone", "url", cloneURL)
+		logSub.Info().
+			Msgf("fetching lfs files for %s", types.Green(repo.Name))
+
+		if err := gitc.LFSFetch(tempdir, cmdAuth); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
 func tempCloneBase(repo types.Repo, tempdir string, isBare bool) (*git.Repository, error) {
 	cloneURL := repo.URL
 	var auth transport.AuthMethod
@@ -643,7 +786,7 @@ func tempCloneBase(repo types.Repo, tempdir string, isBare bool) (*git.Repositor
 	logSub := logger.CreateSubLogger("stage", "tempclone", "url", cloneURL)
 
 	if repo.Origin.LFS {
-		gitc, err := gitcmd.New()
+		gitc, err := gitcmd.NewLFS()
 		if err != nil {
 			return nil, err
 		}
@@ -739,6 +882,34 @@ func tempCloneBase(repo types.Repo, tempdir string, isBare bool) (*git.Repositor
 	return r, err
 }
 
+// CreateRemotePushWithGit pushes a local clone at repoPath to url using only
+// the system git CLI (avoiding go-git so SHA-256 and other extensions work).
+func CreateRemotePushWithGit(repoPath string, destination types.GenRepo, url, token string, lfs bool) error {
+	gitc, err := newGitCmd(lfs)
+	if err != nil {
+		return err
+	}
+
+	remote := RandomString(8)
+	if err := gitc.NewRemote(remote, url, repoPath); err != nil {
+		return err
+	}
+
+	if destination.SSH {
+		return gitc.SSHPushWithOptions(repoPath, remote, destination.SSHKey, destination.Force)
+	}
+
+	var cmdAuth *gitcmd.Auth
+	if token != "" {
+		cmdAuth = &gitcmd.Auth{
+			Username: "xyz",
+			Password: token,
+		}
+	}
+
+	return gitc.PushWithOptions(repoPath, remote, destination.Force, cmdAuth)
+}
+
 // CreateRemotePush pushes to url using the caller's resolved token or SSH configuration.
 func CreateRemotePush(repo *git.Repository, destination types.GenRepo, url, token string, lfs bool) error {
 	var auth transport.AuthMethod
@@ -775,7 +946,7 @@ func CreateRemotePush(repo *git.Repository, destination types.GenRepo, url, toke
 		}
 	}
 	if lfs {
-		gitc, err := gitcmd.New()
+		gitc, err := gitcmd.NewLFS()
 		if err != nil {
 			return err
 		}

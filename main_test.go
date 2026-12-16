@@ -516,3 +516,46 @@ func TestIsWikiRepo(t *testing.T) {
 		t.Fatal("did not expect plain repo name to be treated as wiki")
 	}
 }
+
+func TestInheritConfigValuesPropagatesGitCMD(t *testing.T) {
+	t.Parallel()
+
+	confs := []*types.Conf{
+		{GitCMD: true, Cron: "0 0 * * *"},
+		{},
+	}
+	inheritConfigValues(confs)
+
+	if !confs[1].GitCMD {
+		t.Fatal("expected GitCMD to inherit from primary config document")
+	}
+	if confs[1].Cron != "0 0 * * *" {
+		t.Fatalf("Cron = %q, want inherited cron", confs[1].Cron)
+	}
+}
+
+func TestReadConfigParsesGitCMD(t *testing.T) {
+	t.Parallel()
+
+	cfgPath := filepath.Join(t.TempDir(), "conf.yml")
+	content := `gitcmd: true
+destination:
+  local:
+    - path: /tmp/backups
+      gitcmd: true
+`
+	if err := os.WriteFile(cfgPath, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	confs := readConfigFile(cfgPath)
+	if len(confs) != 1 {
+		t.Fatalf("len(confs) = %d, want 1", len(confs))
+	}
+	if !confs[0].GitCMD {
+		t.Fatal("expected top-level gitcmd: true")
+	}
+	if len(confs[0].Destination.Local) != 1 || !confs[0].Destination.Local[0].GitCMD {
+		t.Fatalf("expected destination.local[0].gitcmd: true, got %+v", confs[0].Destination.Local)
+	}
+}

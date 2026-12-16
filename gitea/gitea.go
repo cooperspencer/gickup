@@ -344,7 +344,7 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 					Issues:      GetIssues(r, client, repo),
 					NoTokenUser: true,
 				})
-				if r.HasWiki && repo.Wiki && types.StatRemoteWithToken(r.CloneURL, r.SSHURL, token, repo) {
+				if r.HasWiki && repo.Wiki && types.StatRemoteWithGit(r.CloneURL, r.SSHURL, token, repo, conf.GitCMD) {
 					repos = append(repos, types.Repo{
 						Name:        r.Name + ".wiki",
 						URL:         types.DotGitRx.ReplaceAllString(r.CloneURL, ".wiki.git"),
@@ -376,7 +376,7 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 					Issues:      GetIssues(r, client, repo),
 					NoTokenUser: true,
 				})
-				if r.HasWiki && repo.Wiki && types.StatRemoteWithToken(r.CloneURL, r.SSHURL, token, repo) {
+				if r.HasWiki && repo.Wiki && types.StatRemoteWithGit(r.CloneURL, r.SSHURL, token, repo, conf.GitCMD) {
 					repos = append(repos, types.Repo{
 						Name:        r.Name + ".wiki",
 						URL:         types.DotGitRx.ReplaceAllString(r.CloneURL, ".wiki.git"),
@@ -484,7 +484,7 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 					Issues:      GetIssues(r, client, repo),
 					NoTokenUser: true,
 				})
-				if r.HasWiki && repo.Wiki && types.StatRemoteWithToken(r.CloneURL, r.SSHURL, token, repo) {
+				if r.HasWiki && repo.Wiki && types.StatRemoteWithGit(r.CloneURL, r.SSHURL, token, repo, conf.GitCMD) {
 					repos = append(repos, types.Repo{
 						Name:        r.Name + ".wiki",
 						URL:         types.DotGitRx.ReplaceAllString(r.CloneURL, ".wiki.git"),
@@ -516,7 +516,7 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 					Issues:      GetIssues(r, client, repo),
 					NoTokenUser: true,
 				})
-				if r.HasWiki && repo.Wiki && types.StatRemoteWithToken(r.CloneURL, r.SSHURL, token, repo) {
+				if r.HasWiki && repo.Wiki && types.StatRemoteWithGit(r.CloneURL, r.SSHURL, token, repo, conf.GitCMD) {
 					repos = append(repos, types.Repo{
 						Name:        r.Name + ".wiki",
 						URL:         types.DotGitRx.ReplaceAllString(r.CloneURL, ".wiki.git"),

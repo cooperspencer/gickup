@@ -9,6 +9,10 @@
             "type": "string",
             "description": "The cron expression to run the backup, You can create and test the expression on https://crontab.guru/"
         },
+        "gitcmd": {
+            "type": "boolean",
+            "description": "Use the git command instead of go-git for clone, fetch, pull, and push operations"
+        },
         "log": {
             "$ref": "#/definitions/log"
         },
@@ -608,6 +612,10 @@
                             "lfs": {
                                 "type": "boolean",
                                 "description": "uses lfs to clone repositories"
+                            },
+                            "gitcmd": {
+                                "type": "boolean",
+                                "description": "uses the git command instead of go-git to clone and update repositories"
                             }
                         },
                         "required": [
