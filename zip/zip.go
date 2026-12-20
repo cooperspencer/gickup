@@ -34,11 +34,17 @@ func Zip(repository string, tozip []string) error {
 		if err != nil {
 			return err
 		}
-		abspath = filepath.ToSlash(abspath)
+		header, err := zip.FileInfoHeader(info)
+		if err != nil {
+			return err
+		}
+		header.Name = filepath.ToSlash(abspath)
+		header.Method = zip.Deflate
 		if info.IsDir() {
 			// Packed refs can leave refs/ empty, but Git still requires the
 			// directory to recognize an extracted bare repository.
-			_, err := w.Create(abspath + "/")
+			header.Name += "/"
+			_, err := w.CreateHeader(header)
 			return err
 		}
 		if info.Mode()&os.ModeSymlink != 0 {
@@ -47,12 +53,6 @@ func Zip(repository string, tozip []string) error {
 			if err != nil {
 				return err
 			}
-			header, err := zip.FileInfoHeader(info)
-			if err != nil {
-				return err
-			}
-			header.Name = abspath
-			header.Method = zip.Deflate
 			f, err := w.CreateHeader(header)
 			if err != nil {
 				return err
@@ -67,7 +67,7 @@ func Zip(repository string, tozip []string) error {
 		}
 		defer file.Close()
 
-		f, err := w.Create(abspath)
+		f, err := w.CreateHeader(header)
 		if err != nil {
 			return err
 		}

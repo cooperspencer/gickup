@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestZipCreatesArchiveAndRemovesSources(t *testing.T) {
@@ -270,5 +271,61 @@ func TestZipKeepsSourcesWhenArchiveCannotBeWritten(t *testing.T) {
 
 	if _, err := os.Stat(filepath.Join(repoDir, "README.md")); err != nil {
 		t.Fatalf("sources were removed although the archive was not written: %v", err)
+	}
+}
+
+func TestZipPreservesFileModeAndModTime(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	repoDir := filepath.Join(root, "repo")
+	if err := os.MkdirAll(repoDir, 0o755); err != nil {
+		t.Fatalf("mkdir repo: %v", err)
+	}
+	modTime := time.Date(2024, 5, 1, 12, 0, 0, 0, time.UTC)
+	files := map[string]os.FileMode{
+		"build.sh":  0o755,
+		"README.md": 0o644,
+	}
+	for name, mode := range files {
+		path := filepath.Join(repoDir, name)
+		if err := os.WriteFile(path, []byte("data"), mode); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+		// WriteFile is subject to the umask, so set the mode explicitly.
+		if err := os.Chmod(path, mode); err != nil {
+			t.Fatalf("chmod %s: %v", name, err)
+		}
+		if err := os.Chtimes(path, modTime, modTime); err != nil {
+			t.Fatalf("chtimes %s: %v", name, err)
+		}
+	}
+
+	if err := Zip(repoDir, []string{repoDir}); err != nil {
+		t.Fatalf("Zip() error = %v", err)
+	}
+
+	reader, err := archivezip.OpenReader(repoDir + ".zip")
+	if err != nil {
+		t.Fatalf("open zip: %v", err)
+	}
+	defer reader.Close()
+
+	entries := map[string]*archivezip.File{}
+	for _, file := range reader.File {
+		entries[file.Name] = file
+	}
+	for name, mode := range files {
+		file, ok := entries["repo/"+name]
+		if !ok {
+			t.Fatalf("missing entry %q", "repo/"+name)
+		}
+		if got := file.Mode(); got != mode {
+			t.Errorf("entry %q mode = %v, want %v", file.Name, got, mode)
+		}
+		// The DOS timestamp in the header only has a two-second resolution.
+		if diff := file.Modified.Sub(modTime); diff < -2*time.Second || diff > 2*time.Second {
+			t.Errorf("entry %q modified = %v, want %v", file.Name, file.Modified, modTime)
+		}
 	}
 }
