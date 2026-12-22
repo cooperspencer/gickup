@@ -2,8 +2,11 @@ package s3
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
+	"syscall"
 
 	"github.com/cooperspencer/gickup/logger"
 	"github.com/cooperspencer/gickup/types"
@@ -96,20 +99,35 @@ func DeleteObjectsNotInRepo(directory, bucketdir string, s3repo types.S3Repo) er
 		if object.Err != nil {
 			return object.Err
 		}
-		objectPath := filepath.Join(directory, object.Key)
-		if _, err := os.Stat(objectPath); err != nil {
-			if os.IsNotExist(err) {
-				sub.Debug().Msgf("Removing %s from bucket %s", object.Key, s3repo.Bucket)
-				// File does not exist in the repository, delete it from the bucket
-				err := client.RemoveObject(context.Background(), s3repo.Bucket, object.Key, minio.RemoveObjectOptions{})
-				if err != nil {
-					return err
-				}
-			} else {
+		stale, err := isStale(directory, object.Key)
+		if err != nil {
+			return err
+		}
+		if stale {
+			sub.Debug().Msgf("Removing %s from bucket %s", object.Key, s3repo.Bucket)
+			// File does not exist in the repository, delete it from the bucket
+			err := client.RemoveObject(context.Background(), s3repo.Bucket, object.Key, minio.RemoveObjectOptions{})
+			if err != nil {
 				return err
 			}
 		}
 	}
 
 	return nil
+}
+
+// isStale reports whether key no longer has a matching file in directory.
+func isStale(directory, key string) (bool, error) {
+	info, err := os.Stat(filepath.Join(directory, key))
+	if err == nil {
+		// Replacing branch "a" with "a/b" turns the file into a directory.
+		// A key ending in "/" is a folder marker, not an uploaded file.
+		return info.IsDir() && !strings.HasSuffix(key, "/"), nil
+	}
+	// Replacing branch "a/b" with "a" makes the lookup fail with ENOTDIR,
+	// which os.IsNotExist does not cover.
+	if os.IsNotExist(err) || errors.Is(err, syscall.ENOTDIR) {
+		return true, nil
+	}
+	return false, err
 }
