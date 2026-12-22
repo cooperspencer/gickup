@@ -2,8 +2,10 @@ package azureblob
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"syscall"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/to"
 	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
@@ -102,7 +104,8 @@ func DeleteObjectsNotInRepo(directory string, blobdir string, blobstorage types.
 			blobName := *blobItem.Name
 			localPath := filepath.Join(directory, blobName)
 			if _, err := os.Stat(localPath); err != nil {
-				if os.IsNotExist(err) {
+				// ENOTDIR: branch "a/b" was replaced by "a", so its parent is a file now.
+				if os.IsNotExist(err) || errors.Is(err, syscall.ENOTDIR) {
 					// File does not exist locally, delete from blob storage
 					_, err := azureblobclient.DeleteBlob(context.Background(), blobstorage.Container, blobName, &azblob.DeleteBlobOptions{
 						DeleteSnapshots: to.Ptr(azblob.DeleteSnapshotsOptionTypeInclude),
