@@ -169,16 +169,6 @@ func TestGetOrCreate(t *testing.T) {
 			}
 		case "GET /api/v5/repos/alice/public":
 			http.NotFound(w, r)
-		case "PATCH /api/v5/repos/alice/new":
-			if r.PostFormValue("name") != "new" || r.PostFormValue("private") != "false" || r.PostFormValue("access_token") != "tok" {
-				t.Error("invalid visibility update form")
-			}
-			fmt.Fprint(w, `{"full_name":"alice/new","private":false}`)
-		case "PATCH /api/v5/repos/alice/public":
-			if r.PostFormValue("name") != "public" || r.PostFormValue("private") != "false" || r.PostFormValue("access_token") != "tok" {
-				t.Error("invalid visibility update form")
-			}
-			fmt.Fprint(w, `{"full_name":"alice/public","private":false}`)
 		case "GET /api/v5/repos/team/lib":
 			fmt.Fprint(w, `{"full_name":"team/lib"}`)
 		case "GET /api/v5/repos/team/public":
@@ -229,28 +219,27 @@ func TestGetOrCreate(t *testing.T) {
 	}
 }
 
-func TestGetOrCreateDeletesAfterFailedVisibilityUpdate(t *testing.T) {
-	deleted := map[string]int{}
+func TestPublishPersonalRepository(t *testing.T) {
+	patched := map[string]int{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {
 		case "GET /api/v5/user":
 			fmt.Fprint(w, `{"login":"alice"}`)
-		case "GET /api/v5/repos/alice/patchfail", "GET /api/v5/repos/alice/stillprivate":
-			http.NotFound(w, r)
-		case "POST /api/v5/user/repos":
-			w.WriteHeader(http.StatusCreated)
-			fmt.Fprintf(w, `{"full_name":"alice/%s","private":true}`, r.PostFormValue("path"))
+		case "GET /api/v5/repos/alice/public", "GET /api/v5/repos/alice/retry":
+			fmt.Fprintf(w, `{"full_name":"%s","private":true}`, r.URL.Path[len("/api/v5/repos/"):])
+		case "GET /api/v5/repos/alice/already":
+			fmt.Fprint(w, `{"full_name":"alice/already","private":false}`)
+		case "PATCH /api/v5/repos/alice/public", "PATCH /api/v5/repos/alice/retry":
+			if r.PostFormValue("name") == "" || r.PostFormValue("private") != "false" || r.PostFormValue("access_token") != "tok" {
+				t.Error("invalid visibility update form")
+			}
+			patched[r.URL.Path]++
+			fmt.Fprintf(w, `{"full_name":"%s","private":false}`, r.URL.Path[len("/api/v5/repos/"):])
 		case "PATCH /api/v5/repos/alice/patchfail":
 			w.WriteHeader(http.StatusForbidden)
 			fmt.Fprint(w, `{"message":"visibility update failed"}`)
-		case "PATCH /api/v5/repos/alice/stillprivate":
-			fmt.Fprint(w, `{"full_name":"alice/stillprivate","private":true}`)
-		case "DELETE /api/v5/repos/alice/patchfail", "DELETE /api/v5/repos/alice/stillprivate":
-			if r.Header.Get("Authorization") != "Bearer tok" {
-				t.Error("expected bearer authentication for delete")
-			}
-			deleted[r.URL.Path]++
-			w.WriteHeader(http.StatusNoContent)
+		case "GET /api/v5/repos/alice/patchfail":
+			fmt.Fprint(w, `{"full_name":"alice/patchfail","private":true}`)
 		default:
 			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
 			http.NotFound(w, r)
@@ -258,13 +247,19 @@ func TestGetOrCreateDeletesAfterFailedVisibilityUpdate(t *testing.T) {
 	}))
 	defer server.Close()
 	d := types.GenRepo{URL: server.URL, Token: "tok", Visibility: types.Visibility{Repositories: "public"}}
-	if _, _, err := GetOrCreate(d, types.Repo{Name: "patchfail"}); err == nil {
+	if err := Publish(d, types.Repo{Name: "public"}); err != nil {
+		t.Fatalf("publish: %v", err)
+	}
+	if err := Publish(d, types.Repo{Name: "already"}); err != nil {
+		t.Fatalf("already public: %v", err)
+	}
+	if err := Publish(d, types.Repo{Name: "retry"}); err != nil {
+		t.Fatalf("retry publish: %v", err)
+	}
+	if err := Publish(d, types.Repo{Name: "patchfail"}); err == nil {
 		t.Fatal("expected PATCH failure")
 	}
-	if _, _, err := GetOrCreate(d, types.Repo{Name: "stillprivate"}); err == nil {
-		t.Fatal("expected unexpected visibility after create")
-	}
-	if deleted["/api/v5/repos/alice/patchfail"] != 1 || deleted["/api/v5/repos/alice/stillprivate"] != 1 {
-		t.Fatalf("expected created repositories to be deleted, got %v", deleted)
+	if patched["/api/v5/repos/alice/public"] != 1 || patched["/api/v5/repos/alice/retry"] != 1 {
+		t.Fatalf("unexpected patches: %v", patched)
 	}
 }

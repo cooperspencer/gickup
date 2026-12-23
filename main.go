@@ -739,6 +739,14 @@ func backup(repos []types.Repo, conf *types.Conf) {
 							}
 						}
 
+						if err = gitee.Publish(d, r); err != nil {
+							log.Error().
+								Str("stage", "gitee").
+								Str("url", r.URL).
+								Msg(err.Error())
+							return
+						}
+
 						prometheus.RepoTime.WithLabelValues(r.Hoster, r.Name, r.Owner, "gitee", d.URL).Set(time.Since(repotime).Seconds())
 						status = 1
 					}()

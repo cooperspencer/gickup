@@ -384,20 +384,13 @@ func GetOrCreate(destination types.GenRepo, repo types.Repo) (string, string, er
 			return "", "", err
 		}
 		created = true
-		if destination.Organization == "" && p.Private != private {
-			_, err = c.request(http.MethodPatch, "/repos/"+fullName, url.Values{
-				"name":    {repo.Name},
-				"private": {strconv.FormatBool(private)},
-			}, &p)
-		}
 	}
 	if err != nil {
-		if created {
-			err = errors.Join(err, c.deleteRepo(fullName))
-		}
 		return "", "", err
 	}
-	if !strings.EqualFold(p.FullName, fullName) || created && p.Private != private {
+	createdPersonal := created && destination.Organization == ""
+	createdOrgMismatch := created && destination.Organization != "" && p.Private != private
+	if !strings.EqualFold(p.FullName, fullName) || createdPersonal && !p.Private || createdOrgMismatch {
 		err = fmt.Errorf("Gitee destination %s has unexpected path or visibility", fullName)
 		if created {
 			err = errors.Join(err, c.deleteRepo(fullName))
@@ -409,4 +402,42 @@ func GetOrCreate(destination types.GenRepo, repo types.Repo) (string, string, er
 		return sshURL, login, nil
 	}
 	return cloneURL, login, nil
+}
+
+// Publish makes a personal destination public after the repository has content.
+// Gitee rejects publishing an empty repository.
+func Publish(destination types.GenRepo, repo types.Repo) error {
+	if destination.Organization != "" || getRepoVisibility(destination.Visibility.Repositories, repo.Private) {
+		return nil
+	}
+	token := destination.GetToken()
+	if token == "" {
+		return errors.New("Gitee destination requires a token")
+	}
+	c := newClient(destination.URL, token)
+	login, err := c.login()
+	if err != nil {
+		return err
+	}
+	if !validPath(login) || !validPath(repo.Name) {
+		return errors.New("invalid Gitee repository path")
+	}
+	fullName := login + "/" + repo.Name
+	var p project
+	if _, err = c.request(http.MethodGet, "/repos/"+fullName, nil, &p); err != nil {
+		return err
+	}
+	if !p.Private {
+		return nil
+	}
+	if _, err = c.request(http.MethodPatch, "/repos/"+fullName, url.Values{
+		"name":    {repo.Name},
+		"private": {"false"},
+	}, &p); err != nil {
+		return err
+	}
+	if p.Private {
+		return fmt.Errorf("Gitee destination %s has unexpected path or visibility", fullName)
+	}
+	return nil
 }
