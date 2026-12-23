@@ -18,6 +18,7 @@ import (
 	"github.com/cooperspencer/gickup/bitbucket"
 	"github.com/cooperspencer/gickup/frg"
 	"github.com/cooperspencer/gickup/gitea"
+	"github.com/cooperspencer/gickup/gitee"
 	"github.com/cooperspencer/gickup/github"
 	"github.com/cooperspencer/gickup/gitlab"
 	"github.com/cooperspencer/gickup/gogs"
@@ -133,6 +134,7 @@ func expandConfigPaths(c *types.Conf) {
 	expandGenRepoPaths(c.Source.Gitlab)
 	expandGenRepoPaths(c.Source.Github)
 	expandGenRepoPaths(c.Source.Gitea)
+	expandGenRepoPaths(c.Source.Gitee)
 	expandGenRepoPaths(c.Source.BitBucket)
 	expandGenRepoPaths(c.Source.OneDev)
 	expandGenRepoPaths(c.Source.Sourcehut)
@@ -143,6 +145,7 @@ func expandConfigPaths(c *types.Conf) {
 	expandGenRepoPaths(c.Destination.Gitlab)
 	expandGenRepoPaths(c.Destination.Github)
 	expandGenRepoPaths(c.Destination.Gitea)
+	expandGenRepoPaths(c.Destination.Gitee)
 	expandGenRepoPaths(c.Destination.Gogs)
 	expandGenRepoPaths(c.Destination.OneDev)
 	expandGenRepoPaths(c.Destination.Sourcehut)
@@ -661,6 +664,88 @@ func backup(repos []types.Repo, conf *types.Conf) {
 
 				prometheus.RepoSuccess.WithLabelValues(r.Hoster, r.Name, r.Owner, "gitea", d.URL).Set(float64(status))
 				prometheus.DestinationBackupsComplete.WithLabelValues("gitea").Inc()
+			}
+		}
+
+		for _, d := range conf.Destination.Gitee {
+			if !isWikiRepo(r.Name) {
+				if d.URL == "" {
+					d.URL = gitee.DefaultURL
+				}
+
+				repotime := time.Now()
+				status := 0
+				log.Info().
+					Str("stage", "gitee").
+					Str("url", d.URL).
+					Msgf("mirroring %s to %s", types.Blue(r.Name), d.URL)
+
+				if !cli.Dry {
+					func() {
+						tempdir, err := os.MkdirTemp(os.TempDir(), fmt.Sprintf("gitee-%x", repotime))
+						if err != nil {
+							log.Error().
+								Str("stage", "tempclone").
+								Str("url", r.URL).
+								Msg(err.Error())
+							return
+						}
+						defer os.RemoveAll(tempdir)
+
+						temprepo, err := tempClone(r, tempdir, conf.GitCMD)
+						if err != nil {
+							if errors.Is(err, git.NoErrAlreadyUpToDate) {
+								log.Info().
+									Str("stage", "gitee").
+									Str("url", r.URL).
+									Msg(err.Error())
+							} else {
+								log.Error().
+									Str("stage", "tempclone").
+									Str("url", r.URL).
+									Str("git", "clone").
+									Msg(err.Error())
+								return
+							}
+						}
+
+						cloneurl, login, err := gitee.GetOrCreate(d, r)
+						if err != nil {
+							log.Error().
+								Str("stage", "gitee").
+								Str("url", r.URL).
+								Msg(err.Error())
+							return
+						}
+
+						if d.SSH {
+							err = createRemotePush(temprepo, tempdir, d, cloneurl, d.GetToken(), r.Origin.LFS, conf.GitCMD)
+						} else {
+							err = gitee.PushHTTPS(temprepo, tempdir, d, cloneurl, login, d.GetToken(), r.Origin.LFS, conf.GitCMD)
+						}
+						if err != nil {
+							if errors.Is(err, git.NoErrAlreadyUpToDate) {
+								log.Info().
+									Str("stage", "gitee").
+									Str("url", r.URL).
+									Msg(err.Error())
+							} else {
+								log.Error().
+									Str("stage", "gitee").
+									Str("url", r.URL).
+									Str("git", "push").
+									Msg(err.Error())
+								return
+							}
+						}
+
+						prometheus.RepoTime.WithLabelValues(r.Hoster, r.Name, r.Owner, "gitee", d.URL).Set(time.Since(repotime).Seconds())
+						status = 1
+					}()
+				}
+
+				prometheus.RepoSuccess.WithLabelValues(r.Hoster, r.Name, r.Owner, "gitee", d.URL).Set(float64(status))
+				prometheus.DestinationBackupsComplete.WithLabelValues("gitee").Inc()
 			}
 		}
 
@@ -1236,6 +1321,13 @@ func runBackup(conf *types.Conf, num int) {
 	repos, ran = gitea.Get(conf)
 	if ran {
 		prometheus.CountReposDiscovered.WithLabelValues("gitea", numstring).Set(float64(len(repos)))
+	}
+	backup(repos, conf)
+
+	// Gitee
+	repos, ran = gitee.Get(conf)
+	if ran {
+		prometheus.CountReposDiscovered.WithLabelValues("gitee", numstring).Set(float64(len(repos)))
 	}
 	backup(repos, conf)
 

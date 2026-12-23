@@ -37,6 +37,7 @@ You can clone/mirror repositories from:
 - Gitlab
 - Codeberg (Forgejo)
 - Gitea
+- Gitee
 - Gogs
 - Bitbucket
 - OneDev
@@ -51,6 +52,7 @@ You can clone/mirror repositories to:
 - Gitlab
 - Codeberg (Forgejo)
 - Gitea
+- Gitee
 - Gogs
 - OneDev
 - Sourcehut
