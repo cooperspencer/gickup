@@ -50,15 +50,45 @@ func UploadDirToWebDAV(directory string, repo types.WebDAVRepo) error {
 			return err
 		}
 		rel := filepath.ToSlash(relPath)
-		remote := path.Join(repo.Path, rel)
-
-		f, err := os.Open(p)
-		if err != nil {
+		err = uploadFile(c, p, path.Join(repo.Path, rel), info.Size())
+		if err == nil {
+			return nil
+		}
+		removed, conflictErr := removeConflict(c, repo.Path, rel)
+		if conflictErr != nil || !removed {
 			return err
 		}
-		defer f.Close()
-		return c.WriteStreamWithLength(remote, f, info.Size(), 0o644)
+		sub.Debug().Msgf("Removed an old entry in the way of %s from webdav", rel)
+		return uploadFile(c, p, path.Join(repo.Path, rel), info.Size())
 	})
+}
+
+func uploadFile(c *gowebdav.Client, local, remote string, size int64) error {
+	f, err := os.Open(local)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return c.WriteStreamWithLength(remote, f, size, 0o644)
+}
+
+// removeConflict deletes a remote entry that blocks the upload of rel and
+// reports whether there was one. Replacing branch "a/b" with "a" leaves a
+// directory where the file belongs, replacing "a" with "a/b" leaves a file
+// where the directory belongs.
+func removeConflict(c *gowebdav.Client, root, rel string) (bool, error) {
+	parts := strings.Split(rel, "/")
+	for i := range parts {
+		remote := path.Join(root, path.Join(parts[:i+1]...))
+		info, err := c.Stat(remote)
+		if err != nil {
+			return false, err
+		}
+		if isFile := i == len(parts)-1; info.IsDir() == isFile {
+			return true, c.RemoveAll(remote)
+		}
+	}
+	return false, nil
 }
 
 // DeleteObjectsNotInRepo deletes files from the WebDAV server that are not present in the repository
