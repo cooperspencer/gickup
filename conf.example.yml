@@ -139,9 +139,9 @@ source:
       excludeorgs: # this excludes repos from the organizations "foo" and "bar"
         - foo
         - bar
-      includeorgs: # this includes repos from the organizations "foo1" and "bar1"
+      includeorgs: # this includes repos from the groups "foo1" and "bar1/sub1" and all of their subgroups. public groups work without a token
         - foo1
-        - bar1
+        - bar1/sub1
       wiki: true # includes wiki too
       issues: true # back up issues, works only locally
       starred: true # includes the user's starred repositories too

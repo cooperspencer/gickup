@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -108,6 +109,8 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 	ran := false
 	repos := []types.Repo{}
 	inSlice := map[string]bool{}
+	includedRepos := []types.Repo{}
+	inIncluded := map[string]bool{}
 	for _, repo := range conf.Source.Gitlab {
 		if repo.URL == "" {
 			repo.URL = "https://gitlab.com"
@@ -130,7 +133,10 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 
 		userNotInConfig := false
 
-		if repo.User == "" {
+		// Without a token there is no current user, but public groups can still be listed.
+		groupsOnly := repo.User == "" && token == "" && len(repo.IncludeOrgs) > 0
+
+		if repo.User == "" && !groupsOnly {
 			user, _, err := client.Users.CurrentUser()
 			if err != nil {
 				sub.Error().
@@ -141,21 +147,32 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 			userNotInConfig = true
 		}
 
-		sub.Info().
-			Msgf("grabbing repositories from %s", repo.User)
+		if groupsOnly {
+			sub.Info().
+				Msgf("grabbing repositories from %s", strings.Join(repo.IncludeOrgs, ", "))
+		} else {
+			sub.Info().
+				Msgf("grabbing repositories from %s", repo.User)
+		}
 		gitlabrepos := []*gitlab.Project{}
 		gitlabgrouprepos := map[string][]*gitlab.Project{}
 
 		opt := &gitlab.ListProjectsOptions{Membership: gitlab.Ptr(true)}
-		users, _, err := client.Users.ListUsers(&gitlab.ListUsersOptions{Username: &repo.User})
-		if err != nil {
-			sub.Error().
-				Msg(err.Error())
-			continue
-		}
-		if len(users) == 0 {
-			sub.Error().Msgf("couldn't find user %s", repo.User)
-			continue
+		users := []*gitlab.User{}
+		if !groupsOnly {
+			users, _, err = client.Users.ListUsers(&gitlab.ListUsersOptions{Username: &repo.User})
+			if err != nil {
+				sub.Error().
+					Msg(err.Error())
+				continue
+			}
+			if len(users) == 0 {
+				if len(repo.IncludeOrgs) == 0 {
+					sub.Error().Msgf("couldn't find user %s", repo.User)
+					continue
+				}
+				sub.Warn().Msgf("couldn't find user %s, only looking for repositories in groups", repo.User)
+			}
 		}
 
 		opt.PerPage = 50
@@ -214,6 +231,7 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 		}
 		languages := types.GetMap(lowerLanguages)
 
+		includedGroups := []*gitlab.Group{}
 		for _, org := range repo.IncludeOrgs {
 			group, _, err := client.Groups.GetGroup(org, &gitlab.GetGroupOptions{})
 			if err != nil {
@@ -221,6 +239,8 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 					Msg(err.Error())
 				continue
 			}
+			includeorgs[group.FullPath] = true
+			includedGroups = append(includedGroups, group)
 
 			subgroups, err := gitlab.ScanAndCollect(func(p gitlab.PaginationOptionFunc) ([]*gitlab.Group, *gitlab.Response, error) {
 				return client.Groups.ListDescendantGroups(group.ID, &gitlab.ListDescendantGroupsOptions{}, p)
@@ -234,6 +254,7 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 			for _, sub := range subgroups {
 				includeorgs[sub.FullPath] = true
 			}
+			includedGroups = append(includedGroups, subgroups...)
 		}
 
 		for _, org := range repo.ExcludeOrgs {
@@ -346,6 +367,7 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 					if len(includeorgs) > 0 && r.Namespace != nil && r.Namespace.Kind == "group" && !includeorgs[r.Namespace.FullPath] {
 						continue
 					}
+					inSlice[r.PathWithNamespace] = true
 					if r.RepositoryAccessLevel != gitlab.DisabledAccessControl {
 						repos = append(repos, types.Repo{
 							Name:        r.Path,
@@ -379,12 +401,11 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 						}
 					}
 				}
-				inSlice[r.PathWithNamespace] = true
 			}
 		}
 
+		groups := []*gitlab.Group{}
 		if token != "" {
-			groups := []*gitlab.Group{}
 			i := int64(1)
 			for {
 				g, _, err := client.Groups.ListGroups(&gitlab.ListGroupsOptions{
@@ -404,10 +425,23 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 				groups = append(groups, g...)
 				i++
 			}
+		}
 
+		memberGroups := len(groups)
+		for _, included := range includedGroups {
+			if !slices.ContainsFunc(groups, func(g *gitlab.Group) bool { return g.ID == included.ID }) {
+				groups = append(groups, included)
+			}
+		}
+
+		if len(groups) > 0 {
 			gopt := &gitlab.ListGroupProjectsOptions{}
-			for _, group := range groups {
-				i = 1
+			for n, group := range groups {
+				if n >= memberGroups {
+					// Projects shared with the group belong to another one.
+					gopt.WithShared = gitlab.Ptr(false)
+				}
+				i := int64(1)
 				gopt.PerPage = 50
 				gopt.Page = i
 				for {
@@ -430,9 +464,15 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 					gopt.Page = i
 				}
 			}
-			for k, gr := range gitlabgrouprepos {
-				for _, r := range gr {
-					if !inSlice[r.PathWithNamespace] {
+			// Member groups come first, so that a shared project keeps its owner.
+			for n, group := range groups {
+				dest, seen := &repos, inSlice
+				if n >= memberGroups {
+					dest, seen = &includedRepos, inIncluded
+				}
+				k := group.FullPath
+				for _, r := range gitlabgrouprepos[k] {
+					if !inSlice[r.PathWithNamespace] && !seen[r.PathWithNamespace] {
 						sub.Debug().Str("repo-type", "group").Msg(r.WebURL)
 						if repo.Filter.ExcludeForks {
 							if r.ForkedFromProject != nil {
@@ -480,9 +520,9 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 							continue
 						}
 						if include[r.Name] {
-							inSlice[r.PathWithNamespace] = true
+							seen[r.PathWithNamespace] = true
 							if r.RepositoryAccessLevel != gitlab.DisabledAccessControl {
-								repos = append(repos, types.Repo{
+								*dest = append(*dest, types.Repo{
 									Name:        r.Path,
 									URL:         r.HTTPURLToRepo,
 									SSHURL:      r.SSHURLToRepo,
@@ -500,7 +540,7 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 								if activeWiki(r, client, repo, sub) {
 									httpURLToRepo := types.DotGitRx.ReplaceAllString(r.HTTPURLToRepo, ".wiki.git")
 									sshURLToRepo := types.DotGitRx.ReplaceAllString(r.SSHURLToRepo, ".wiki.git")
-									repos = append(repos, types.Repo{
+									*dest = append(*dest, types.Repo{
 										Name:        r.Path + ".wiki",
 										URL:         httpURLToRepo,
 										SSHURL:      sshURLToRepo,
@@ -518,8 +558,9 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 						}
 						if len(include) == 0 {
 							if len(includeorgs) == 0 || includeorgs[r.Namespace.FullPath] {
+								seen[r.PathWithNamespace] = true
 								if r.RepositoryAccessLevel != gitlab.DisabledAccessControl {
-									repos = append(repos, types.Repo{
+									*dest = append(*dest, types.Repo{
 										Name:        r.Path,
 										URL:         r.HTTPURLToRepo,
 										SSHURL:      r.SSHURLToRepo,
@@ -537,7 +578,7 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 									if activeWiki(r, client, repo, sub) {
 										httpURLToRepo := types.DotGitRx.ReplaceAllString(r.HTTPURLToRepo, ".wiki.git")
 										sshURLToRepo := types.DotGitRx.ReplaceAllString(r.SSHURLToRepo, ".wiki.git")
-										repos = append(repos, types.Repo{
+										*dest = append(*dest, types.Repo{
 											Name:        r.Path + ".wiki",
 											URL:         httpURLToRepo,
 											SSHURL:      sshURLToRepo,
@@ -552,10 +593,25 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 								}
 							}
 						}
-						inSlice[r.PathWithNamespace] = true
 					}
 				}
 			}
+		}
+	}
+
+	// A project that another source finds through its user or membership keeps that source's settings,
+	// so its wiki isn't added either.
+	found := map[[2]string]bool{}
+	for _, r := range repos {
+		found[[2]string{r.URL, r.SSHURL}] = true
+		found[[2]string{
+			types.DotGitRx.ReplaceAllString(r.URL, ".wiki.git"),
+			types.DotGitRx.ReplaceAllString(r.SSHURL, ".wiki.git"),
+		}] = true
+	}
+	for _, r := range includedRepos {
+		if !found[[2]string{r.URL, r.SSHURL}] {
+			repos = append(repos, r)
 		}
 	}
 
