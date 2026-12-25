@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -557,5 +558,62 @@ destination:
 	}
 	if len(confs[0].Destination.Local) != 1 || !confs[0].Destination.Local[0].GitCMD {
 		t.Fatalf("expected destination.local[0].gitcmd: true, got %+v", confs[0].Destination.Local)
+	}
+}
+
+func TestReadConfigFileWithErrSetupStates(t *testing.T) {
+	t.Parallel()
+
+	file := t.TempDir() + "/conf.yml"
+	if _, err := readConfigFileWithErr(file); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing config: %v", err)
+	}
+	for _, content := range []string{"", "# empty config\n", "{}"} {
+		if err := os.WriteFile(file, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		confs, err := readConfigFileWithErr(file)
+		if err != nil || len(confs) != 0 {
+			t.Fatalf("empty config: %v, %v", confs, err)
+		}
+	}
+	if err := os.WriteFile(file, []byte("source: ["), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readConfigFileWithErr(file); err == nil {
+		t.Fatal("invalid configuration accepted")
+	}
+}
+
+func TestBuildWebUIConfigInfosRespectsValidCron(t *testing.T) {
+	t.Parallel()
+
+	confs := []*types.Conf{
+		{
+			Source:      types.Source{FRG: []types.GenRepo{{URL: "https://frg.example"}}},
+			Destination: types.Destination{FRG: []types.GenRepo{{URL: "https://frg2.example"}}},
+		},
+		{
+			Cron: "0 22 * * *",
+		},
+	}
+	names := []string{"conf.yml #1", "conf.yml #2"}
+
+	// When primary config has no cron, secondary configs are not scheduled and must not report CronSpec.
+	infosNoCron := buildWebUIConfigInfos(confs, names, false)
+	if len(infosNoCron) != 2 {
+		t.Fatalf("len = %d, want 2", len(infosNoCron))
+	}
+	if infosNoCron[0].Sources != 1 || infosNoCron[0].Dests != 1 {
+		t.Fatalf("FRG counts wrong: %+v", infosNoCron[0])
+	}
+	if infosNoCron[1].CronSpec != "" || infosNoCron[1].NextRun != "" {
+		t.Fatalf("expected empty cron info when validcron is false, got %+v", infosNoCron[1])
+	}
+
+	// When validcron is true, CronSpec and NextRun are populated.
+	infosCron := buildWebUIConfigInfos(confs, names, true)
+	if infosCron[1].CronSpec != "0 22 * * *" || infosCron[1].NextRun == "" {
+		t.Fatalf("expected populated cron info when validcron is true, got %+v", infosCron[1])
 	}
 }
