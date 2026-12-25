@@ -78,6 +78,9 @@ func Backup(r types.Repo, d types.GenRepo, dry bool) bool {
 		targetUser, _, err := giteaclient.GetUserInfo(d.User)
 		if err != nil {
 			if d.CreateOrg {
+				if dry {
+					return true
+				}
 				org, _, err := giteaclient.CreateOrg(gitea.CreateOrgOption{
 					Name:       d.User,
 					Visibility: orgvisibilty,
