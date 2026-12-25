@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 
@@ -137,5 +138,175 @@ func TestGetCaseInsensitiveLanguageAndIncludeDeduplicationAndSSH(t *testing.T) {
 	}
 	if sshURL != "git@gitlab.example.com:mygroup/demo.git" {
 		t.Fatalf("GetOrCreate(SSH) = %q, want git@gitlab.example.com:mygroup/demo.git", sshURL)
+	}
+}
+
+//nolint:paralleltest // Get mutates package-level sub logger.
+func TestGetIncludeOrgsListsGroupsTheUserIsNotAMemberOf(t *testing.T) {
+	project := func(id int, group, name string) map[string]any {
+		return map[string]any{
+			"id":                      id,
+			"name":                    name,
+			"path":                    name,
+			"path_with_namespace":     group + "/" + name,
+			"http_url_to_repo":        "https://gitlab.example.com/" + group + "/" + name + ".git",
+			"repository_access_level": "enabled",
+			"wiki_enabled":            true,
+			"namespace":               map[string]any{"full_path": group, "kind": "group"},
+		}
+	}
+
+	tests := []struct {
+		name         string
+		sources      []types.GenRepo
+		memberGroups []map[string]any
+		want         []string
+	}{
+		{
+			name:    "without token",
+			sources: []types.GenRepo{{IncludeOrgs: []string{"gitlab-org"}}},
+			want:    []string{"gitlab-org/api/client-go", "gitlab-org/docs", "gitlab-org/gitlab"},
+		},
+		{
+			name:    "user is a group",
+			sources: []types.GenRepo{{User: "gitlab-org", IncludeOrgs: []string{"gitlab-org"}, Include: []string{"client-go"}}},
+			want:    []string{"gitlab-org/api/client-go"},
+		},
+		{
+			name:    "subgroup only",
+			sources: []types.GenRepo{{User: "alice", IncludeOrgs: []string{"gitlab-org/api"}}},
+			want:    []string{"gitlab-org/api/client-go"},
+		},
+		{
+			name:    "excluded subgroup",
+			sources: []types.GenRepo{{User: "alice", IncludeOrgs: []string{"gitlab-org"}, ExcludeOrgs: []string{"gitlab-org/api"}}},
+			want:    []string{"gitlab-org/docs", "gitlab-org/gitlab"},
+		},
+		{
+			name:         "token with membership in the same group",
+			sources:      []types.GenRepo{{User: "alice", Token: "tok", IncludeOrgs: []string{"gitlab-org"}}},
+			memberGroups: []map[string]any{{"id": 11, "full_path": "gitlab-org/api"}, {"id": 12, "full_path": "other"}},
+			want:         []string{"gitlab-org/api/client-go with token", "gitlab-org/gitlab with token", "other/docs with token"},
+		},
+		{
+			name:         "token without includeorgs",
+			sources:      []types.GenRepo{{User: "alice", Token: "tok"}},
+			memberGroups: []map[string]any{{"id": 12, "full_path": "other"}},
+			want:         []string{"other/docs with token", "other/tool with token"},
+		},
+		{
+			name: "same group in two sources",
+			sources: []types.GenRepo{
+				{User: "alice", IncludeOrgs: []string{"gitlab-org"}, Include: []string{"client-go"}},
+				{User: "alice", IncludeOrgs: []string{"gitlab-org"}},
+			},
+			want: []string{"gitlab-org/api/client-go", "gitlab-org/docs", "gitlab-org/gitlab"},
+		},
+		{
+			name: "member source after a source without token",
+			sources: []types.GenRepo{
+				{IncludeOrgs: []string{"gitlab-org"}, Wiki: true},
+				{User: "alice", Token: "tok", IncludeOrgs: []string{"gitlab-org"}},
+			},
+			memberGroups: []map[string]any{{"id": 11, "full_path": "gitlab-org/api"}},
+			want:         []string{"gitlab-org/api/client-go with token", "gitlab-org/docs", "gitlab-org/gitlab"},
+		},
+		{
+			name: "project left out by include in an earlier source",
+			sources: []types.GenRepo{
+				{User: "alice", Starred: true, Include: []string{"tool"}},
+				{IncludeOrgs: []string{"gitlab-org/api"}, Wiki: true},
+			},
+			want: []string{"gitlab-org/api/client-go", "gitlab-org/api/client-go.wiki"},
+		},
+		{
+			name:    "unknown user without includeorgs",
+			sources: []types.GenRepo{{User: "gitlab-org"}},
+			want:    []string{},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			projectRequests := map[string]int{}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				payload := []map[string]any{}
+				shared := r.URL.Query().Get("with_shared") != "false"
+				firstPage := r.URL.Query().Get("page") == "" || r.URL.Query().Get("page") == "1"
+				if firstPage {
+					projectRequests[r.URL.Path]++
+				}
+				switch r.URL.Path {
+				case "/api/v4/user":
+					http.Error(w, "{}", http.StatusUnauthorized)
+					return
+				case "/api/v4/users":
+					if r.URL.Query().Get("username") == "alice" {
+						payload = append(payload, map[string]any{"id": 1, "username": "alice"})
+					}
+				case "/api/v4/users/1/projects", "/api/v4/groups/11/descendant_groups":
+				case "/api/v4/groups":
+					if firstPage {
+						payload = append(payload, test.memberGroups...)
+					}
+				case "/api/v4/groups/gitlab-org":
+					_ = json.NewEncoder(w).Encode(map[string]any{"id": 10, "full_path": "gitlab-org"})
+					return
+				case "/api/v4/groups/gitlab-org/api":
+					_ = json.NewEncoder(w).Encode(map[string]any{"id": 11, "full_path": "gitlab-org/api"})
+					return
+				case "/api/v4/groups/10/descendant_groups":
+					payload = append(payload, map[string]any{"id": 11, "full_path": "gitlab-org/api"})
+				case "/api/v4/groups/10/projects":
+					if firstPage {
+						payload = append(payload, project(1, "gitlab-org", "gitlab"), project(4, "gitlab-org", "docs"))
+						if shared {
+							payload = append(payload, project(2, "gitlab-org/api", "client-go"))
+						}
+					}
+				case "/api/v4/projects/2/wikis":
+					payload = append(payload, map[string]any{"slug": "home"})
+				case "/api/v4/groups/11/projects", "/api/v4/users/1/starred_projects":
+					if firstPage {
+						payload = append(payload, project(2, "gitlab-org/api", "client-go"))
+					}
+				case "/api/v4/groups/12/projects":
+					if firstPage {
+						payload = append(payload, project(3, "other", "tool"))
+						if shared {
+							// Reached through the member group, so that group stays the owner.
+							payload = append(payload, project(4, "gitlab-org", "docs"))
+						}
+					}
+				default:
+					http.NotFound(w, r)
+					return
+				}
+				_ = json.NewEncoder(w).Encode(payload)
+			}))
+			defer server.Close()
+
+			for i := range test.sources {
+				test.sources[i].URL = server.URL
+			}
+			repos, _ := Get(&types.Conf{Source: types.Source{Gitlab: test.sources}})
+
+			got := []string{}
+			for _, repo := range repos {
+				name := repo.Owner + "/" + repo.Name
+				if repo.Token != "" {
+					name += " with token"
+				}
+				got = append(got, name)
+			}
+			slices.Sort(got)
+			if !slices.Equal(got, test.want) {
+				t.Fatalf("got %v, want %v", got, test.want)
+			}
+			if requests := projectRequests["/api/v4/groups/11/projects"]; requests > len(test.sources) {
+				t.Fatalf("projects of gitlab-org/api were listed %d times, want at most %d", requests, len(test.sources))
+			}
+		})
 	}
 }
