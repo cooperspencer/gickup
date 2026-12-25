@@ -334,7 +334,7 @@ func Locally(repo types.Repo, l types.Local, dry bool) bool {
 			}
 		}
 
-		x = 5
+		break
 	}
 
 	return true
