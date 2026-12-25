@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/cooperspencer/gickup/types"
+	davserver "golang.org/x/net/webdav"
 )
 
 // fakeNetError is a minimal net.Error for table tests.
@@ -146,5 +147,53 @@ func TestUploadDirToWebDAVHandlesTrailingSlash(t *testing.T) {
 	}
 	if len(uploaded) != 1 || uploaded[0] != "/backups/HEAD" {
 		t.Fatalf("uploaded paths = %v, want [/backups/HEAD]", uploaded)
+	}
+}
+
+//nolint:paralleltest // UploadDirToWebDAV mutates package-level sub logger.
+func TestUploadDirToWebDAVAfterBranchPathConflict(t *testing.T) {
+	for _, c := range []struct{ name, before, after string }{
+		{"directory becomes file", "feature/x", "feature"},
+		{"file becomes directory", "fix", "fix/y"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			remote := t.TempDir()
+			srv := httptest.NewServer(&davserver.Handler{
+				FileSystem: davserver.Dir(remote),
+				LockSystem: davserver.NewMemLS(),
+			})
+			defer srv.Close()
+			repo := types.WebDAVRepo{Url: srv.URL, Path: "backups"}
+			heads := filepath.Join("repo.git", "refs", "heads")
+
+			for _, branch := range []string{c.before, c.after} {
+				dir := t.TempDir()
+				for _, name := range []string{"main", branch} {
+					file := filepath.Join(dir, heads, name)
+					if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(file, []byte(name), 0o644); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := UploadDirToWebDAV(dir, repo); err != nil {
+					t.Fatalf("UploadDirToWebDAV() with branch %s: %v", branch, err)
+				}
+				if err := DeleteObjectsNotInRepo(dir, "repo.git", repo); err != nil {
+					t.Fatalf("DeleteObjectsNotInRepo() with branch %s: %v", branch, err)
+				}
+			}
+
+			for _, name := range []string{"main", c.after} {
+				got, err := os.ReadFile(filepath.Join(remote, "backups", heads, name))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if string(got) != name {
+					t.Errorf("branch %s = %q, want %q", name, got, name)
+				}
+			}
+		})
 	}
 }
