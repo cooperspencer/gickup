@@ -1,6 +1,7 @@
 package gitee
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -60,7 +61,7 @@ func (c client) request(method, endpoint string, params url.Values, result any) 
 	} else if len(params) > 0 {
 		address += "?" + params.Encode()
 	}
-	req, err := http.NewRequest(method, address, body)
+	req, err := http.NewRequestWithContext(context.Background(), method, address, body)
 	if err != nil {
 		return nil, err
 	}
@@ -125,7 +126,7 @@ func list[T any](c client, endpoint string, params url.Values) ([]T, error) {
 			return items, fmt.Errorf("%s: missing list on page %d", endpoint, page)
 		}
 		items = append(items, batch...)
-		if total := headers.Get("total_page"); total != "" {
+		if total := headers.Get("Total_page"); total != "" {
 			pages, err := strconv.Atoi(total)
 			if err != nil || pages < 0 || page < pages && len(batch) == 0 {
 				return items, fmt.Errorf("%s: inconsistent pagination on page %d", endpoint, page)
@@ -147,7 +148,7 @@ func (c client) login() (string, error) {
 		return "", err
 	}
 	if user.Login == "" {
-		return "", errors.New("missing Gitee login")
+		return "", errors.New("missing gitee login")
 	}
 	return user.Login, nil
 }
@@ -163,7 +164,7 @@ func (c client) cloneURLs(fullName string) (string, string) {
 func (p project) matches(f types.Filter) bool {
 	if f.ExcludeArchived {
 		switch strings.ToLower(strings.TrimSpace(p.Status)) {
-		case "暂停", "已暂停", "关闭", "已关闭", "归档", "已归档", "paused", "closed", "archived":
+		case "暂停", "已暂停", "关闭", "已关闭", "归档", "已归档", "paused", "closed", "archived": //nolint:gosmopolitan // Gitee archive status values are Chinese.
 			return false
 		}
 	}
@@ -349,7 +350,7 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 func GetOrCreate(destination types.GenRepo, repo types.Repo) (string, string, error) {
 	token := destination.GetToken()
 	if token == "" {
-		return "", "", errors.New("Gitee destination requires a token")
+		return "", "", errors.New("gitee destination requires a token")
 	}
 	c := newClient(destination.URL, token)
 	login, err := c.login()
@@ -361,7 +362,7 @@ func GetOrCreate(destination types.GenRepo, repo types.Repo) (string, string, er
 		owner, endpoint = destination.Organization, "/orgs/"+url.PathEscape(destination.Organization)+"/repos"
 	}
 	if !validPath(owner) || !validPath(repo.Name) {
-		return "", "", errors.New("invalid Gitee repository path")
+		return "", "", errors.New("invalid gitee repository path")
 	}
 	fullName := owner + "/" + repo.Name
 	var p project
@@ -391,7 +392,7 @@ func GetOrCreate(destination types.GenRepo, repo types.Repo) (string, string, er
 	createdPersonal := created && destination.Organization == ""
 	createdOrgMismatch := created && destination.Organization != "" && p.Private != private
 	if !strings.EqualFold(p.FullName, fullName) || createdPersonal && !p.Private || createdOrgMismatch {
-		err = fmt.Errorf("Gitee destination %s has unexpected path or visibility", fullName)
+		err = fmt.Errorf("gitee destination %s has unexpected path or visibility", fullName)
 		if created {
 			err = errors.Join(err, c.deleteRepo(fullName))
 		}
@@ -412,7 +413,7 @@ func Publish(destination types.GenRepo, repo types.Repo) error {
 	}
 	token := destination.GetToken()
 	if token == "" {
-		return errors.New("Gitee destination requires a token")
+		return errors.New("gitee destination requires a token")
 	}
 	c := newClient(destination.URL, token)
 	login, err := c.login()
@@ -420,7 +421,7 @@ func Publish(destination types.GenRepo, repo types.Repo) error {
 		return err
 	}
 	if !validPath(login) || !validPath(repo.Name) {
-		return errors.New("invalid Gitee repository path")
+		return errors.New("invalid gitee repository path")
 	}
 	fullName := login + "/" + repo.Name
 	var p project
@@ -437,7 +438,7 @@ func Publish(destination types.GenRepo, repo types.Repo) error {
 		return err
 	}
 	if p.Private {
-		return fmt.Errorf("Gitee destination %s has unexpected path or visibility", fullName)
+		return fmt.Errorf("gitee destination %s has unexpected path or visibility", fullName)
 	}
 	return nil
 }

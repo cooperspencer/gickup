@@ -13,13 +13,14 @@ import (
 )
 
 func TestProjectMatches(t *testing.T) {
-	for _, status := range []string{"暂停", "关闭", "已归档", "Archived", "closed"} {
+	t.Parallel()
+	for _, status := range []string{"暂停", "关闭", "已归档", "Archived", "closed"} { //nolint:gosmopolitan // Gitee archive status values are Chinese.
 		p := project{Status: status}
 		if p.matches(types.Filter{ExcludeArchived: true}) || !p.matches(types.Filter{}) {
 			t.Errorf("unexpected archive filtering for %q", status)
 		}
 	}
-	for _, status := range []string{"开始", "开启", ""} {
+	for _, status := range []string{"开始", "开启", ""} { //nolint:gosmopolitan // Gitee archive status values are Chinese.
 		if !(project{Status: status}).matches(types.Filter{ExcludeArchived: true}) {
 			t.Errorf("unexpected exclusion of %q", status)
 		}
@@ -34,6 +35,7 @@ func TestProjectMatches(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // Get mutates package-level logger.
 func TestIncompleteSource(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/v5/user" {
@@ -48,12 +50,12 @@ func TestIncompleteSource(t *testing.T) {
 		}
 		switch r.URL.Path {
 		case "/api/v5/users/alice/repos":
-			w.Header().Set("total_page", "2")
+			w.Header().Set("Total_page", "2")
 			fmt.Fprint(w, `[{"full_name":"alice/incomplete"}]`)
 		case "/api/v5/users/bob/repos":
 			fmt.Fprint(w, `[{"full_name":"bob/first"},{"full_name":"bob/second","has_issues":true}]`)
 		case "/api/v5/repos/bob/second/issues":
-			w.Header().Set("total_page", "2")
+			w.Header().Set("Total_page", "2")
 			fmt.Fprint(w, `[{"number":"I123"}]`)
 		case "/api/v5/users/carol/repos":
 			fmt.Fprint(w, `[{"full_name":"carol/complete"}]`)
@@ -74,6 +76,7 @@ func TestIncompleteSource(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // Get mutates package-level logger.
 func TestGetPublicRepositories(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
@@ -118,6 +121,7 @@ func TestGetPublicRepositories(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // Get mutates package-level logger.
 func TestGetAuthenticated(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Has("access_token") || r.Header.Get("Authorization") != "Bearer tok" {
@@ -148,6 +152,7 @@ func TestGetAuthenticated(t *testing.T) {
 }
 
 func TestGetOrCreate(t *testing.T) {
+	t.Parallel()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {
 		case "GET /api/v5/user":
@@ -220,13 +225,16 @@ func TestGetOrCreate(t *testing.T) {
 }
 
 func TestPublishPersonalRepository(t *testing.T) {
+	t.Parallel()
 	patched := map[string]int{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {
 		case "GET /api/v5/user":
 			fmt.Fprint(w, `{"login":"alice"}`)
-		case "GET /api/v5/repos/alice/public", "GET /api/v5/repos/alice/retry":
-			fmt.Fprintf(w, `{"full_name":"%s","private":true}`, r.URL.Path[len("/api/v5/repos/"):])
+		case "GET /api/v5/repos/alice/public":
+			fmt.Fprint(w, `{"full_name":"alice/public","private":true}`)
+		case "GET /api/v5/repos/alice/retry":
+			fmt.Fprint(w, `{"full_name":"alice/retry","private":true}`)
 		case "GET /api/v5/repos/alice/already":
 			fmt.Fprint(w, `{"full_name":"alice/already","private":false}`)
 		case "PATCH /api/v5/repos/alice/public", "PATCH /api/v5/repos/alice/retry":
@@ -234,7 +242,11 @@ func TestPublishPersonalRepository(t *testing.T) {
 				t.Error("invalid visibility update form")
 			}
 			patched[r.URL.Path]++
-			fmt.Fprintf(w, `{"full_name":"%s","private":false}`, r.URL.Path[len("/api/v5/repos/"):])
+			if r.URL.Path == "/api/v5/repos/alice/public" {
+				fmt.Fprint(w, `{"full_name":"alice/public","private":false}`)
+				return
+			}
+			fmt.Fprint(w, `{"full_name":"alice/retry","private":false}`)
 		case "PATCH /api/v5/repos/alice/patchfail":
 			w.WriteHeader(http.StatusForbidden)
 			fmt.Fprint(w, `{"message":"visibility update failed"}`)
