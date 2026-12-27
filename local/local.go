@@ -267,6 +267,19 @@ func Locally(repo types.Repo, l types.Local, dry bool) bool {
 			}
 		}
 
+		if repo.Description != "" && !dry {
+			gitDir := filepath.Join(l.Path, repo.Name)
+			if !l.Bare && !l.Mirror {
+				gitDir = filepath.Join(gitDir, ".git")
+			}
+
+			if err := os.WriteFile(filepath.Join(gitDir, "description"), []byte(repo.Description+"\n"), 0o644); err != nil {
+				sub.Error().
+					Str("repo", repo.Name).
+					Msg(err.Error())
+			}
+		}
+
 		if len(repo.Issues) > 0 {
 			_, err := os.Stat(filepath.Join(l.Path, fmt.Sprintf("%s.issues", repo.Name)))
 			if os.IsNotExist(err) && !dry {
