@@ -674,16 +674,26 @@ func TempClone(repo types.Repo, tempdir string) (*git.Repository, error) {
 	return tempCloneBase(repo, tempdir, false)
 }
 
-func TempCloneBare(repo types.Repo, tempdir string) (*git.Repository, error) {
-	return tempCloneBase(repo, tempdir, true)
+// TempCloneBare makes a bare clone to upload. Zip files store empty
+// directories, so zipped clones stay as Git created them.
+func TempCloneBare(repo types.Repo, tempdir string, zipped bool) (*git.Repository, error) {
+	r, err := tempCloneBase(repo, tempdir, true)
+	if err != nil || zipped {
+		return r, err
+	}
+	return r, gitcmd.GitCmd{CMD: "git"}.KeepRefsDir(tempdir)
 }
 
 func TempCloneWithGit(repo types.Repo, tempdir string) error {
 	return tempCloneWithGit(repo, tempdir, false)
 }
 
-func TempCloneBareWithGit(repo types.Repo, tempdir string) error {
-	return tempCloneWithGit(repo, tempdir, true)
+// TempCloneBareWithGit is TempCloneBare with the git command.
+func TempCloneBareWithGit(repo types.Repo, tempdir string, zipped bool) error {
+	if err := tempCloneWithGit(repo, tempdir, true); err != nil || zipped {
+		return err
+	}
+	return gitcmd.GitCmd{CMD: "git"}.KeepRefsDir(tempdir)
 }
 
 func tempCloneWithGit(repo types.Repo, tempdir string, isBare bool) error {

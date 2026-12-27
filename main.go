@@ -213,12 +213,12 @@ func tempClone(repo types.Repo, tempdir string, useGit bool) (*git.Repository, e
 	return local.TempClone(repo, tempdir)
 }
 
-func tempCloneBare(repo types.Repo, tempdir string, useGit bool) error {
+func tempCloneBare(repo types.Repo, tempdir string, useGit, zipped bool) error {
 	if useGit {
-		return local.TempCloneBareWithGit(repo, tempdir)
+		return local.TempCloneBareWithGit(repo, tempdir, zipped)
 	}
 
-	_, err := local.TempCloneBare(repo, tempdir)
+	_, err := local.TempCloneBare(repo, tempdir, zipped)
 	return err
 }
 
@@ -318,7 +318,7 @@ func backup(repos []types.Repo, conf *types.Conf) {
 					repoCopy.Name = repoName
 					repoCopy.Origin.LFS = d.LFS
 					tempClonePath := path.Join(tempdir, repoName)
-					err = tempCloneBare(repoCopy, tempClonePath, conf.GitCMD)
+					err = tempCloneBare(repoCopy, tempClonePath, conf.GitCMD, d.Zip)
 					if err != nil {
 						switch {
 						case errors.Is(err, git.NoErrAlreadyUpToDate):
@@ -473,7 +473,7 @@ func backup(repos []types.Repo, conf *types.Conf) {
 
 					repoCopy.Name = repoName
 					tempClonePath := path.Join(tempdir, repoName)
-					err = tempCloneBare(repoCopy, tempClonePath, conf.GitCMD)
+					err = tempCloneBare(repoCopy, tempClonePath, conf.GitCMD, d.Zip)
 					if err != nil {
 						switch {
 						case errors.Is(err, git.NoErrAlreadyUpToDate):
@@ -575,7 +575,7 @@ func backup(repos []types.Repo, conf *types.Conf) {
 
 					repoCopy.Name = repoName
 					tempClonePath := path.Join(tempdir, repoName)
-					err = tempCloneBare(repoCopy, tempClonePath, conf.GitCMD)
+					err = tempCloneBare(repoCopy, tempClonePath, conf.GitCMD, d.Zip)
 					if err != nil {
 						switch {
 						case errors.Is(err, git.NoErrAlreadyUpToDate):
