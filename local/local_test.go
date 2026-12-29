@@ -187,6 +187,29 @@ func TestTokenAuth_WithTokenUser(t *testing.T) {
 	}
 }
 
+func TestTokenAuth_FallbacksWhenUserEmpty(t *testing.T) {
+	t.Parallel()
+
+	withUsername := tokenAuth(types.Repo{
+		Token:       "mytoken",
+		NoTokenUser: false,
+		Origin: types.GenRepo{
+			Username: "alice",
+		},
+	})
+	if withUsername == nil || withUsername.Username != "alice" || withUsername.Password != "mytoken" {
+		t.Fatalf("tokenAuth(Username fallback) = %+v, want alice/mytoken", withUsername)
+	}
+
+	withoutAnyUser := tokenAuth(types.Repo{
+		Token:       "mytoken",
+		NoTokenUser: false,
+	})
+	if withoutAnyUser == nil || withoutAnyUser.Username != "x-access-token" || withoutAnyUser.Password != "mytoken" {
+		t.Fatalf("tokenAuth(default fallback) = %+v, want x-access-token/mytoken", withoutAnyUser)
+	}
+}
+
 func TestToGitCmdAuth_Nil(t *testing.T) {
 	t.Parallel()
 

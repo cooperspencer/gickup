@@ -2,10 +2,14 @@ package types
 
 import (
 	"context"
+	"net/http"
+	"net/http/cgi"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -518,5 +522,105 @@ func TestStatRemoteWithGitSupportsSHA256Wiki(t *testing.T) {
 
 	if !StatRemoteWithGit(baseURL, "", "", GenRepo{}, true) {
 		t.Fatal("StatRemoteWithGit() = false for populated SHA-256 wiki, want true")
+	}
+}
+
+func TestStatRemoteWithTokenUser(t *testing.T) {
+	t.Parallel()
+
+	gitPath, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git is not installed")
+	}
+	execPathOut, err := exec.CommandContext(context.Background(), gitPath, "--exec-path").Output()
+	if err != nil {
+		t.Fatalf("git --exec-path: %v", err)
+	}
+	backend := filepath.Join(strings.TrimSpace(string(execPathOut)), "git-http-backend")
+	if _, err := os.Stat(backend); err != nil {
+		t.Skipf("git-http-backend not available: %v", err)
+	}
+
+	runGit := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.CommandContext(context.Background(), gitPath, args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(),
+			"GIT_CONFIG_GLOBAL="+os.DevNull,
+			"GIT_CONFIG_NOSYSTEM=1",
+			"GIT_AUTHOR_NAME=test",
+			"GIT_AUTHOR_EMAIL=test@example.com",
+			"GIT_COMMITTER_NAME=test",
+			"GIT_COMMITTER_EMAIL=test@example.com",
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+
+	repoRoot := t.TempDir()
+	wikiDir := filepath.Join(repoRoot, "alice", "demo.wiki.git")
+	if err := os.MkdirAll(filepath.Dir(wikiDir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGit("", "init", "--bare", "-q", wikiDir)
+	runGit("", "-C", wikiDir, "symbolic-ref", "HEAD", "refs/heads/main")
+	work := t.TempDir()
+	runGit(work, "init", "-q")
+	if err := os.WriteFile(filepath.Join(work, "Home.md"), []byte("wiki\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(work, "add", ".")
+	runGit(work, "commit", "-q", "-m", "init")
+	runGit(work, "push", "-q", wikiDir, "HEAD:refs/heads/main")
+
+	var mu sync.Mutex
+	var lastUser string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		user, pass, ok := r.BasicAuth()
+		if ok {
+			mu.Lock()
+			lastUser = user
+			mu.Unlock()
+		}
+		if !ok || user != "alice" || pass != "tok123" {
+			w.Header().Set("WWW-Authenticate", `Basic realm="Gitea"`)
+			http.Error(w, "Unauthorized", http.StatusUnauthorized)
+			return
+		}
+		(&cgi.Handler{
+			Path: backend,
+			Env: []string{
+				"GIT_PROJECT_ROOT=" + repoRoot,
+				"GIT_HTTP_EXPORT_ALL=1",
+			},
+		}).ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+
+	baseURL := srv.URL + "/alice/demo.git"
+
+	for _, useGit := range []bool{false, true} {
+		// Default StatRemoteWithGit keeps sending x-access-token (for GitHub compatibility).
+		if StatRemoteWithGit(baseURL, "", "tok123", GenRepo{}, useGit) {
+			t.Fatalf("StatRemoteWithGit(useGit=%v) = true against strict Gitea server, want false", useGit)
+		}
+		mu.Lock()
+		gotDefault := lastUser
+		mu.Unlock()
+		if gotDefault != "x-access-token" {
+			t.Fatalf("StatRemoteWithGit(useGit=%v) username = %q, want x-access-token", useGit, gotDefault)
+		}
+
+		// StatRemoteWithTokenUser sends the specified token owner username.
+		if !StatRemoteWithTokenUser(baseURL, "", "alice", "tok123", GenRepo{}, useGit) {
+			t.Fatalf("StatRemoteWithTokenUser(useGit=%v) = false, want true", useGit)
+		}
+		mu.Lock()
+		gotOwner := lastUser
+		mu.Unlock()
+		if gotOwner != "alice" {
+			t.Fatalf("StatRemoteWithTokenUser(useGit=%v) username = %q, want alice", useGit, gotOwner)
+		}
 	}
 }

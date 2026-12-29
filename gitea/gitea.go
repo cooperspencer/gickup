@@ -246,14 +246,35 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 			continue
 		}
 
-		if token != "" && repo.User == "" {
+		tokenOwner := ""
+		if token != "" {
 			user, _, err := client.GetMyUserInfo()
 			if err != nil {
-				sub.Error().
-					Msg(err.Error())
-				continue
+				if repo.User == "" {
+					sub.Error().
+						Msg(err.Error())
+					continue
+				}
+				sub.Warn().
+					Msgf("couldn't determine token owner, falling back to configured user: %s", err.Error())
+			} else if user != nil {
+				tokenOwner = user.UserName
+				if repo.User == "" {
+					repo.User = tokenOwner
+				}
 			}
-			repo.User = user.UserName
+		}
+
+		// Origin carries the clone credentials. Gitea's HTTP basic auth with a
+		// personal access token expects the token owner as username rather than
+		// GitHub's x-access-token placeholder.
+		origin := repo
+		if token != "" {
+			if tokenOwner != "" {
+				origin.User = tokenOwner
+			} else if origin.Username != "" {
+				origin.User = origin.Username
+			}
 		}
 
 		for {
@@ -333,66 +354,8 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 				continue
 			}
 
-			if include[r.Name] {
-				repos = append(repos, types.Repo{
-					Name:        r.Name,
-					URL:         r.CloneURL,
-					SSHURL:      r.SSHURL,
-					Token:       token,
-					Origin:      repo,
-					Owner:       r.Owner.UserName,
-					Hoster:      types.GetHost(repo.URL),
-					Description: r.Description,
-					Private:     r.Private,
-					Issues:      GetIssues(r, client, repo),
-					NoTokenUser: true,
-				})
-				if r.HasWiki && repo.Wiki && types.StatRemoteWithGit(r.CloneURL, r.SSHURL, token, repo, conf.GitCMD) {
-					repos = append(repos, types.Repo{
-						Name:        r.Name + ".wiki",
-						URL:         types.DotGitRx.ReplaceAllString(r.CloneURL, ".wiki.git"),
-						SSHURL:      types.DotGitRx.ReplaceAllString(r.SSHURL, ".wiki.git"),
-						Token:       token,
-						Origin:      repo,
-						Owner:       r.Owner.UserName,
-						Hoster:      types.GetHost(repo.URL),
-						Description: r.Description,
-						Private:     r.Private,
-						NoTokenUser: true,
-					})
-				}
-
-				continue
-			}
-
-			if len(repo.Include) == 0 {
-				repos = append(repos, types.Repo{
-					Name:        r.Name,
-					URL:         r.CloneURL,
-					SSHURL:      r.SSHURL,
-					Token:       token,
-					Origin:      repo,
-					Owner:       r.Owner.UserName,
-					Hoster:      types.GetHost(repo.URL),
-					Description: r.Description,
-					Private:     r.Private,
-					Issues:      GetIssues(r, client, repo),
-					NoTokenUser: true,
-				})
-				if r.HasWiki && repo.Wiki && types.StatRemoteWithGit(r.CloneURL, r.SSHURL, token, repo, conf.GitCMD) {
-					repos = append(repos, types.Repo{
-						Name:        r.Name + ".wiki",
-						URL:         types.DotGitRx.ReplaceAllString(r.CloneURL, ".wiki.git"),
-						SSHURL:      types.DotGitRx.ReplaceAllString(r.SSHURL, ".wiki.git"),
-						Token:       token,
-						Origin:      repo,
-						Owner:       r.Owner.UserName,
-						Hoster:      types.GetHost(repo.URL),
-						Description: r.Description,
-						Private:     r.Private,
-						NoTokenUser: true,
-					})
-				}
+			if include[r.Name] || len(repo.Include) == 0 {
+				repos = appendGiteaRepo(repos, r, client, repo, origin, token, conf.GitCMD)
 			}
 		}
 		orgopt := gitea.ListOptions{Page: 1, PageSize: 50}
@@ -473,71 +436,42 @@ func Get(conf *types.Conf) ([]types.Repo, bool) {
 				continue
 			}
 
-			if include[r.Name] {
-				repos = append(repos, types.Repo{
-					Name:        r.Name,
-					URL:         r.CloneURL,
-					SSHURL:      r.SSHURL,
-					Token:       token,
-					Origin:      repo,
-					Owner:       r.Owner.UserName,
-					Hoster:      types.GetHost(repo.URL),
-					Description: r.Description,
-					Private:     r.Private,
-					Issues:      GetIssues(r, client, repo),
-					NoTokenUser: true,
-				})
-				if r.HasWiki && repo.Wiki && types.StatRemoteWithGit(r.CloneURL, r.SSHURL, token, repo, conf.GitCMD) {
-					repos = append(repos, types.Repo{
-						Name:        r.Name + ".wiki",
-						URL:         types.DotGitRx.ReplaceAllString(r.CloneURL, ".wiki.git"),
-						SSHURL:      types.DotGitRx.ReplaceAllString(r.SSHURL, ".wiki.git"),
-						Token:       token,
-						Origin:      repo,
-						Owner:       r.Owner.UserName,
-						Hoster:      types.GetHost(repo.URL),
-						Description: r.Description,
-						Private:     r.Private,
-						NoTokenUser: true,
-					})
-				}
-
-				continue
-			}
-
-			if len(repo.Include) == 0 {
-				repos = append(repos, types.Repo{
-					Name:        r.Name,
-					URL:         r.CloneURL,
-					SSHURL:      r.SSHURL,
-					Token:       token,
-					Origin:      repo,
-					Owner:       r.Owner.UserName,
-					Hoster:      types.GetHost(repo.URL),
-					Description: r.Description,
-					Private:     r.Private,
-					Issues:      GetIssues(r, client, repo),
-					NoTokenUser: true,
-				})
-				if r.HasWiki && repo.Wiki && types.StatRemoteWithGit(r.CloneURL, r.SSHURL, token, repo, conf.GitCMD) {
-					repos = append(repos, types.Repo{
-						Name:        r.Name + ".wiki",
-						URL:         types.DotGitRx.ReplaceAllString(r.CloneURL, ".wiki.git"),
-						SSHURL:      types.DotGitRx.ReplaceAllString(r.SSHURL, ".wiki.git"),
-						Token:       token,
-						Origin:      repo,
-						Owner:       r.Owner.UserName,
-						Hoster:      types.GetHost(repo.URL),
-						Description: r.Description,
-						Private:     r.Private,
-						NoTokenUser: true,
-					})
-				}
+			if include[r.Name] || len(repo.Include) == 0 {
+				repos = appendGiteaRepo(repos, r, client, repo, origin, token, conf.GitCMD)
 			}
 		}
 	}
 
 	return repos, ran
+}
+
+func appendGiteaRepo(repos []types.Repo, r *gitea.Repository, client *gitea.Client, repo, origin types.GenRepo, token string, useGit bool) []types.Repo {
+	repos = append(repos, types.Repo{
+		Name:        r.Name,
+		URL:         r.CloneURL,
+		SSHURL:      r.SSHURL,
+		Token:       token,
+		Origin:      origin,
+		Owner:       r.Owner.UserName,
+		Hoster:      types.GetHost(repo.URL),
+		Description: r.Description,
+		Private:     r.Private,
+		Issues:      GetIssues(r, client, repo),
+	})
+	if r.HasWiki && repo.Wiki && types.StatRemoteWithTokenUser(r.CloneURL, r.SSHURL, origin.User, token, origin, useGit) {
+		repos = append(repos, types.Repo{
+			Name:        r.Name + ".wiki",
+			URL:         types.DotGitRx.ReplaceAllString(r.CloneURL, ".wiki.git"),
+			SSHURL:      types.DotGitRx.ReplaceAllString(r.SSHURL, ".wiki.git"),
+			Token:       token,
+			Origin:      origin,
+			Owner:       r.Owner.UserName,
+			Hoster:      types.GetHost(repo.URL),
+			Description: r.Description,
+			Private:     r.Private,
+		})
+	}
+	return repos
 }
 
 func getOrgRepos(client *gitea.Client, org *gitea.Organization,
