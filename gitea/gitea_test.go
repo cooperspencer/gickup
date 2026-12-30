@@ -1,15 +1,20 @@
 package gitea
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
-	"net/http/cgi"
 	"net/http/httptest"
+	"net/textproto"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -305,6 +310,8 @@ func newTestGitHTTPHandler(t *testing.T, repoRoot, wantUser, wantPass string) (h
 		t.Skipf("git-http-backend not available: %v", err)
 	}
 
+	testCtx := t.Context()
+
 	var mu sync.Mutex
 	var seenUsers []string
 
@@ -321,17 +328,70 @@ func newTestGitHTTPHandler(t *testing.T, repoRoot, wantUser, wantPass string) (h
 			return
 		}
 
-		cgiHandler := &cgi.Handler{
-			Path: backend,
-			Env: []string{
-				"GIT_PROJECT_ROOT=" + repoRoot,
-				"GIT_HTTP_EXPORT_ALL=1",
-			},
+		if err := serveGitHTTPBackend(testCtx, w, r, gitPath, repoRoot); err != nil {
+			t.Errorf("serve git-http-backend: %v", err)
 		}
-		cgiHandler.ServeHTTP(w, r)
 	})
 
 	return handler, &seenUsers, &mu
+}
+
+func serveGitHTTPBackend(ctx context.Context, w http.ResponseWriter, r *http.Request, gitPath, repoRoot string) error {
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		http.Error(w, "failed to read request body", http.StatusInternalServerError)
+		return err
+	}
+
+	cmd := exec.CommandContext(ctx, gitPath, "http-backend")
+	env := append(os.Environ(),
+		"GIT_PROJECT_ROOT="+repoRoot,
+		"GIT_HTTP_EXPORT_ALL=1",
+		"REQUEST_METHOD="+r.Method,
+		"PATH_INFO="+r.URL.Path,
+		"QUERY_STRING="+r.URL.RawQuery,
+		"CONTENT_TYPE="+r.Header.Get("Content-Type"),
+		"CONTENT_LENGTH="+strconv.Itoa(len(body)),
+	)
+	if proto := r.Header.Get("Git-Protocol"); proto != "" {
+		env = append(env, "HTTP_GIT_PROTOCOL="+proto)
+	}
+	if enc := r.Header.Get("Content-Encoding"); enc != "" {
+		env = append(env, "HTTP_CONTENT_ENCODING="+enc)
+	}
+	cmd.Env = env
+	cmd.Stdin = bytes.NewReader(body)
+
+	out, err := cmd.Output()
+	if err != nil {
+		http.Error(w, "git-http-backend failed", http.StatusInternalServerError)
+		return err
+	}
+
+	br := bufio.NewReader(bytes.NewReader(out))
+	hdr, err := textproto.NewReader(br).ReadMIMEHeader()
+	if err != nil && !errors.Is(err, io.EOF) {
+		http.Error(w, "invalid cgi headers", http.StatusInternalServerError)
+		return err
+	}
+
+	statusCode := http.StatusOK
+	if statusVal := hdr.Get("Status"); statusVal != "" {
+		codeStr, _, _ := strings.Cut(statusVal, " ")
+		if code, parseErr := strconv.Atoi(codeStr); parseErr == nil {
+			statusCode = code
+		}
+		hdr.Del("Status")
+	}
+
+	for key, vals := range hdr {
+		for _, val := range vals {
+			w.Header().Add(key, val)
+		}
+	}
+	w.WriteHeader(statusCode)
+	_, err = io.Copy(w, br)
+	return err
 }
 
 func initTestBareRepo(t *testing.T, dir string) {
@@ -375,7 +435,6 @@ func initTestBareRepo(t *testing.T, dir string) {
 	runGit(work, "push", "-q", dir, "HEAD:refs/heads/main")
 }
 
-//nolint:paralleltest // Mutates PATH and package-level logger.
 func TestGetTokenOnlyHTTPSCloneWikiAndTempClone(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("uses POSIX shell script for fake git-lfs")
