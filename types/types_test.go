@@ -72,11 +72,12 @@ func TestSourceCount(t *testing.T) {
 		BitBucket: []GenRepo{{}},
 		OneDev:    []GenRepo{{}},
 		Sourcehut: []GenRepo{{}},
+		Tangled:   []GenRepo{{}},
 		FRG:       []GenRepo{{}},
 		Any:       []GenRepo{{}},
 	}
 
-	if got, want := source.Count(), 10; got != want {
+	if got, want := source.Count(), 11; got != want {
 		t.Fatalf("count = %d, want %d", got, want)
 	}
 }
