@@ -193,6 +193,14 @@ source:
         lastactivity: 1y # only clone repos which had activity during the last year
         excludeforks: true # exclude forked repositories
       issues: true # back up issues, works only locally
+  tangled:
+    - user: did:plc:example # the account DID whose sh.tangled.repo records are listed
+      url: https://pds.example # the account's PDS; the clone URL is built on tangled.org
+      # ssh: true # clones from the repo's knot host when it is recorded
+      exclude:
+        - scratch
+      include:
+        - core
   sourcehut:
     - token: some-token # sourcehut OAuth token (sent as Bearer token)
       # token_file: token.txt # alternatively, specify token in a file

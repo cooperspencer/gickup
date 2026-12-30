@@ -35,6 +35,7 @@ import (
 	"github.com/cooperspencer/gickup/radicle"
 	"github.com/cooperspencer/gickup/s3"
 	"github.com/cooperspencer/gickup/sourcehut"
+	"github.com/cooperspencer/gickup/tangled"
 	"github.com/cooperspencer/gickup/types"
 	"github.com/cooperspencer/gickup/webdav"
 	"github.com/cooperspencer/gickup/webui"
@@ -139,6 +140,7 @@ func expandConfigPaths(c *types.Conf) {
 	expandGenRepoPaths(c.Source.BitBucket)
 	expandGenRepoPaths(c.Source.OneDev)
 	expandGenRepoPaths(c.Source.Sourcehut)
+	expandGenRepoPaths(c.Source.Tangled)
 	expandGenRepoPaths(c.Source.Opengist)
 	expandGenRepoPaths(c.Source.FRG)
 	expandGenRepoPaths(c.Source.Any)
@@ -1424,6 +1426,12 @@ func runBackup(conf *types.Conf, num int) {
 	repos, ran = sourcehut.Get(conf)
 	if ran {
 		prometheus.CountReposDiscovered.WithLabelValues("sourcehut", numstring).Set(float64(len(repos)))
+	}
+	backup(repos, conf)
+
+	repos, ran = tangled.Get(conf)
+	if ran {
+		prometheus.CountReposDiscovered.WithLabelValues("tangled", numstring).Set(float64(len(repos)))
 	}
 	backup(repos, conf)
 
