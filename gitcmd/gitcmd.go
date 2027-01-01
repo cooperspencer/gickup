@@ -189,6 +189,8 @@ func (g GitCmd) FetchRefs(path string, auth *Auth) error {
 	return run(cmd, auth)
 }
 
+// TrackRemoteBranches points a local branch at every remote branch, except for
+// the one that is checked out.
 func (g GitCmd) TrackRemoteBranches(path string) error {
 	_, err := os.Stat(path)
 	if err != nil {
@@ -203,22 +205,25 @@ func (g GitCmd) TrackRemoteBranches(path string) error {
 		return err
 	}
 
+	current, err := runOutput(g.Command(context.Background(), nil, "-C", path, "branch", "--show-current"), nil)
+	if err != nil {
+		return err
+	}
+	current = strings.TrimSpace(current)
+
 	for _, remoteBranch := range strings.Split(strings.TrimSpace(output), "\n") {
 		if remoteBranch == "" || remoteBranch == "origin/HEAD" {
 			continue
 		}
 
 		branch, ok := strings.CutPrefix(remoteBranch, "origin/")
-		if !ok || branch == "" {
+		// The checked-out branch is updated by git pull, which also updates the files.
+		if !ok || branch == "" || branch == current {
 			continue
 		}
 
-		existsCmd := g.Command(context.Background(), nil, "-C", path, "show-ref", "--verify", "--quiet", fmt.Sprintf("refs/heads/%s", branch))
-		if existsCmd.Run() == nil {
-			continue
-		}
-
-		if err := run(g.Command(context.Background(), nil, "-C", path, "branch", "--track", branch, remoteBranch), nil); err != nil {
+		// --force also moves branches that already exist, git pull leaves those behind.
+		if err := run(g.Command(context.Background(), nil, "-C", path, "branch", "--force", "--track", branch, remoteBranch), nil); err != nil {
 			return err
 		}
 	}
@@ -298,10 +303,13 @@ func (g GitCmd) PushWithOptions(path, remote string, force bool, auth *Auth) err
 	branchArgs = append(branchArgs, remote)
 	tagArgs = append(tagArgs, remote)
 
-	if err := run(g.Command(context.Background(), auth, branchArgs...), auth); err != nil {
-		return err
+	// Push the tags even when the destination rejects a branch.
+	branchErr := run(g.Command(context.Background(), auth, branchArgs...), auth)
+	tagErr := run(g.Command(context.Background(), auth, tagArgs...), auth)
+	if branchErr != nil && tagErr != nil && branchErr.Error() == tagErr.Error() {
+		return branchErr
 	}
-	return run(g.Command(context.Background(), auth, tagArgs...), auth)
+	return errors.Join(branchErr, tagErr)
 }
 
 func (g GitCmd) Checkout(path, branch string) error {

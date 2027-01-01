@@ -185,6 +185,7 @@ func addWiki(r github.Repository, repo types.GenRepo, token, hoster string, useG
 		Hoster:      hoster,
 		Description: r.GetDescription(),
 		Private:     r.GetPrivate(),
+		NoTokenUser: true,
 	}
 }
 
@@ -570,6 +571,7 @@ func GetIssues(repo *github.Repository, client *github.Client, conf types.GenRep
 					time.Sleep(5 * time.Second)
 					errorcount++
 				} else {
+					sub.Error().Err(err).Str("repo", repo.GetName()).Msg("giving up on fetching issues")
 					return issues
 				}
 			} else {
