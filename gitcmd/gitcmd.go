@@ -298,10 +298,13 @@ func (g GitCmd) PushWithOptions(path, remote string, force bool, auth *Auth) err
 	branchArgs = append(branchArgs, remote)
 	tagArgs = append(tagArgs, remote)
 
-	if err := run(g.Command(context.Background(), auth, branchArgs...), auth); err != nil {
-		return err
+	// Push the tags even when the destination rejects a branch.
+	branchErr := run(g.Command(context.Background(), auth, branchArgs...), auth)
+	tagErr := run(g.Command(context.Background(), auth, tagArgs...), auth)
+	if branchErr != nil && tagErr != nil && branchErr.Error() == tagErr.Error() {
+		return branchErr
 	}
-	return run(g.Command(context.Background(), auth, tagArgs...), auth)
+	return errors.Join(branchErr, tagErr)
 }
 
 func (g GitCmd) Checkout(path, branch string) error {

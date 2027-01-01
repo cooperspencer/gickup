@@ -563,3 +563,48 @@ func TestTrackRemoteBranchesAndFetchRefsWithSHA256(t *testing.T) {
 		t.Fatalf("bare main commit count = %q, want 2", got)
 	}
 }
+
+func realGit(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+
+	cmd := exec.CommandContext(context.Background(), "git", args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(),
+		"GIT_CONFIG_GLOBAL="+os.DevNull,
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_AUTHOR_NAME=test",
+		"GIT_AUTHOR_EMAIL=test@example.com",
+		"GIT_COMMITTER_NAME=test",
+		"GIT_COMMITTER_EMAIL=test@example.com",
+	)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func TestPushSendsTagsWhenABranchIsRejected(t *testing.T) {
+	t.Parallel()
+
+	g, err := New()
+	if err != nil {
+		t.Skip("git is not installed")
+	}
+
+	source, destination := t.TempDir(), t.TempDir()
+	realGit(t, destination, "init", "-q", "--bare")
+	realGit(t, source, "init", "-q", "-b", "main")
+	realGit(t, source, "remote", "add", "destination", destination)
+	realGit(t, source, "commit", "-q", "--allow-empty", "-m", "first")
+	realGit(t, source, "push", "-q", "destination", "main")
+	realGit(t, source, "commit", "-q", "--allow-empty", "--amend", "-m", "rewritten")
+	realGit(t, source, "tag", "v1")
+
+	if err := g.Push(source, "destination", nil); err == nil {
+		t.Fatal("Push() error = nil, want the rejected branch")
+	}
+	if got := realGit(t, destination, "tag"); got != "v1" {
+		t.Fatalf("destination tags = %q, want v1", got)
+	}
+}
