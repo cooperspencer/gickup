@@ -3,6 +3,7 @@ package gitlab
 import (
 	"fmt"
 	"net/http"
+	"net/url"
 	"path"
 	"slices"
 	"strconv"
@@ -29,6 +30,18 @@ func getRepoVisibility(visibility string, private bool) gitlab.VisibilityValue {
 		}
 		return gitlab.PublicVisibility
 	}
+}
+
+// sameRepoURL compares two clone URLs, ignoring credentials, letter case and a missing ".git".
+func sameRepoURL(a, b string) bool {
+	normalize := func(raw string) string {
+		u, err := url.Parse(raw)
+		if err != nil {
+			return raw
+		}
+		return strings.ToLower(u.Host + strings.TrimSuffix(strings.TrimRight(u.Path, "/"), ".git"))
+	}
+	return normalize(a) == normalize(b)
 }
 
 // Backup TODO.
@@ -69,6 +82,12 @@ func Backup(r types.Repo, d types.GenRepo, dry bool) bool {
 	found := false
 	for _, p := range projects {
 		if p.Name == r.Name {
+			if p.ImportURL != "" && !sameRepoURL(p.ImportURL, r.URL) {
+				sub.Error().
+					Str("repo", r.Name).
+					Msgf("%s already exists as a mirror of another repository, %s was not backed up", p.PathWithNamespace, r.URL)
+				return false
+			}
 			found = true
 		}
 	}

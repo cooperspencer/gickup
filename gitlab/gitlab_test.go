@@ -3,6 +3,7 @@ package gitlab
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -318,6 +319,38 @@ func TestGetIncludeOrgsListsGroupsTheUserIsNotAMemberOf(t *testing.T) {
 			}
 			if requests := projectRequests["/api/v4/groups/11/projects"]; requests > len(test.sources) {
 				t.Fatalf("projects of gitlab-org/api were listed %d times, want at most %d", requests, len(test.sources))
+			}
+		})
+	}
+}
+
+//nolint:paralleltest // Backup uses the global logger.
+func TestBackupExistingProject(t *testing.T) {
+	tests := []struct {
+		name      string
+		importURL string
+		want      bool
+	}{
+		{name: "same repository", importURL: "https://github.com/alice/app.git", want: true},
+		{name: "same repository with credentials", importURL: "https://alice@GitHub.com/Alice/app", want: true},
+		{name: "unknown origin", importURL: "", want: true},
+		{name: "another repository with the same name", importURL: "https://github.com/bob/app.git", want: false},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost {
+					t.Errorf("unexpected request: %s %s", r.Method, r.URL)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = fmt.Fprintf(w, `[{"id":1,"name":"app","import_url":%q}]`, test.importURL)
+			}))
+			defer server.Close()
+
+			repo := types.Repo{Name: "app", Owner: "alice", URL: "https://github.com/alice/app.git"}
+			if got := Backup(repo, types.GenRepo{URL: server.URL, Token: "token"}, false); got != test.want {
+				t.Fatalf("Backup() = %t, want %t", got, test.want)
 			}
 		})
 	}
