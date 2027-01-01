@@ -185,6 +185,7 @@ func addWiki(r github.Repository, repo types.GenRepo, token, hoster string, useG
 		Hoster:      hoster,
 		Description: r.GetDescription(),
 		Private:     r.GetPrivate(),
+		NoTokenUser: true,
 	}
 }
 

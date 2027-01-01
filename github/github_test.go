@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -298,5 +299,35 @@ func TestGetOrCreateUserDefaultsPrivateAndReturnsSSH(t *testing.T) {
 	}
 	if got := createdPayload["private"]; got != true {
 		t.Fatalf("created private = %v, want true", got)
+	}
+}
+
+func TestAddWikiSetsNoTokenUser(t *testing.T) {
+	t.Parallel()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// GitHub rejects a token that is sent with an empty username.
+		if user, _, ok := r.BasicAuth(); !ok || user == "" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		ref := strings.Repeat("1", 40) + " refs/heads/master\x00\n"
+		w.Header().Set("Content-Type", "application/x-git-upload-pack-advertisement")
+		_, _ = fmt.Fprintf(w, "001e# service=git-upload-pack\n0000%04x%s0000", len(ref)+4, ref)
+	}))
+	defer server.Close()
+
+	r := github.Repository{
+		Name:     github.Ptr("app"),
+		HasWiki:  github.Ptr(true),
+		CloneURL: github.Ptr(server.URL + "/octocat/app.git"),
+	}
+
+	wiki := addWiki(r, types.GenRepo{Wiki: true}, "token", "github.com", false)
+	if wiki.Name != "app.wiki" {
+		t.Fatalf("wiki name = %q, want app.wiki", wiki.Name)
+	}
+	if !wiki.NoTokenUser {
+		t.Fatal("wiki must be cloned with the token user, like its repository")
 	}
 }
