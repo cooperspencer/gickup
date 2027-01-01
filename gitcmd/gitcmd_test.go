@@ -608,3 +608,41 @@ func TestPushSendsTagsWhenABranchIsRejected(t *testing.T) {
 		t.Fatalf("destination tags = %q, want v1", got)
 	}
 }
+
+func TestTrackRemoteBranchesUpdatesExistingBranches(t *testing.T) {
+	t.Parallel()
+
+	g, err := New()
+	if err != nil {
+		t.Skip("git is not installed")
+	}
+
+	source, backup := t.TempDir(), filepath.Join(t.TempDir(), "backup")
+	realGit(t, source, "init", "-q", "-b", "main")
+	realGit(t, source, "commit", "-q", "--allow-empty", "-m", "first")
+	realGit(t, source, "branch", "dev")
+
+	if err := g.Clone(source, backup, false, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.TrackRemoteBranches(backup); err != nil {
+		t.Fatal(err)
+	}
+
+	realGit(t, source, "checkout", "-q", "dev")
+	realGit(t, source, "commit", "-q", "--allow-empty", "-m", "second")
+
+	if err := g.Pull(false, false, backup, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.TrackRemoteBranches(backup); err != nil {
+		t.Fatal(err)
+	}
+
+	if got, want := realGit(t, backup, "rev-parse", "dev"), realGit(t, source, "rev-parse", "dev"); got != want {
+		t.Fatalf("dev in the backup = %s, want %s", got, want)
+	}
+	if got := realGit(t, backup, "branch", "--show-current"); got != "main" {
+		t.Fatalf("checked-out branch = %q, want main", got)
+	}
+}
