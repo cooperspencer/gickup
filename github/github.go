@@ -571,6 +571,7 @@ func GetIssues(repo *github.Repository, client *github.Client, conf types.GenRep
 					time.Sleep(5 * time.Second)
 					errorcount++
 				} else {
+					sub.Error().Err(err).Str("repo", repo.GetName()).Msg("giving up on fetching issues")
 					return issues
 				}
 			} else {

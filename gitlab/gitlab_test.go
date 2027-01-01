@@ -1,14 +1,18 @@
 package gitlab
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/cooperspencer/gickup/types"
+	"github.com/rs/zerolog"
+	"github.com/rs/zerolog/log"
 	gitlab "gitlab.com/gitlab-org/api/client-go"
 )
 
@@ -46,6 +50,11 @@ func TestGetIssuesNetworkErrorDoesNotPanic(t *testing.T) {
 	issueRetryDelay = time.Millisecond
 	t.Cleanup(func() { issueRetryDelay = origDelay })
 
+	var logs bytes.Buffer
+	oldLogger := log.Logger
+	log.Logger = zerolog.New(&logs)
+	t.Cleanup(func() { log.Logger = oldLogger })
+
 	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	closedURL := server.URL
 	server.Close()
@@ -58,6 +67,9 @@ func TestGetIssuesNetworkErrorDoesNotPanic(t *testing.T) {
 	issues := GetIssues(&gitlab.Project{ID: 1, Name: "demo"}, client, types.GenRepo{Issues: true})
 	if len(issues) != 0 {
 		t.Fatalf("expected 0 issues on network error, got %d", len(issues))
+	}
+	if got := strings.Count(logs.String(), `"level":"error"`); got != 1 {
+		t.Fatalf("got %d errors, want 1:\n%s", got, logs.String())
 	}
 }
 

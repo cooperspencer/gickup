@@ -651,6 +651,7 @@ func GetIssues(repo *gitlab.Project, client *gitlab.Client, conf types.GenRepo) 
 					time.Sleep(issueRetryDelay)
 					errorcount++
 				} else {
+					sub.Error().Err(err).Str("repo", repo.Name).Msg("giving up on fetching issues")
 					return issues
 				}
 			} else {

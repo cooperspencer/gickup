@@ -1,6 +1,7 @@
 package github
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
@@ -20,6 +21,8 @@ import (
 
 	"github.com/cooperspencer/gickup/types"
 	"github.com/google/go-github/v74/github"
+	"github.com/rs/zerolog"
+	"github.com/rs/zerolog/log"
 )
 
 func TestNewGithubClientUnauthenticated(t *testing.T) {
@@ -299,6 +302,27 @@ func TestGetOrCreateUserDefaultsPrivateAndReturnsSSH(t *testing.T) {
 	}
 	if got := createdPayload["private"]; got != true {
 		t.Fatalf("created private = %v, want true", got)
+	}
+}
+
+//nolint:paralleltest // Replaces the global logger.
+func TestGetIssuesReportsErrorWhenGivingUp(t *testing.T) {
+	var logs bytes.Buffer
+	oldLogger := log.Logger
+	log.Logger = zerolog.New(&logs)
+	t.Cleanup(func() { log.Logger = oldLogger })
+
+	synctest.Test(t, func(*testing.T) {
+		client := github.NewClient(&http.Client{Transport: roundTripperFunc(func(*http.Request) (*http.Response, error) {
+			return nil, io.ErrUnexpectedEOF
+		})})
+		repo := &github.Repository{Name: github.Ptr("repo"), Owner: &github.User{Login: github.Ptr("owner")}}
+
+		GetIssues(repo, client, types.GenRepo{Issues: true})
+	})
+
+	if got := strings.Count(logs.String(), `"level":"error"`); got != 1 {
+		t.Fatalf("got %d errors, want 1:\n%s", got, logs.String())
 	}
 }
 
