@@ -23,7 +23,7 @@ func shellQuote(s string) string {
 
 // envAuthHelper answers git's credential "get" request from the environment,
 // so credentials never end up in URLs, command arguments or git config files.
-const envAuthHelper = `!f() { test "$1" = get || return 0; echo "username=${GICKUP_GIT_USERNAME}"; echo "password=${GICKUP_GIT_PASSWORD}"; }; f`
+const envAuthHelper = `!f() { test "$1" = get || return 0; printf 'username=%s\npassword=%s\n' "${GICKUP_GIT_USERNAME}" "${GICKUP_GIT_PASSWORD}"; }; f`
 
 // Env passes the credentials through a credential helper instead of
 // http.extraHeader. git lfs adds extra headers to object downloads as well,

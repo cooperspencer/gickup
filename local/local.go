@@ -43,8 +43,15 @@ func tokenAuth(repo types.Repo) *http.BasicAuth {
 			Password: repo.Token,
 		}
 	}
+	username := repo.Origin.User
+	if username == "" {
+		username = repo.Origin.Username
+	}
+	if username == "" {
+		username = "x-access-token"
+	}
 	return &http.BasicAuth{
-		Username: repo.Origin.User,
+		Username: username,
 		Password: repo.Token,
 	}
 }

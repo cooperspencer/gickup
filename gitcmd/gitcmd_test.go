@@ -563,3 +563,42 @@ func TestTrackRemoteBranchesAndFetchRefsWithSHA256(t *testing.T) {
 		t.Fatalf("bare main commit count = %q, want 2", got)
 	}
 }
+
+func TestCredentialHelperPreservesSpecialCharacters(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("uses POSIX shell credential helper")
+	}
+
+	gitPath, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git is not installed")
+	}
+
+	wantUser := "alice"
+	wantVal := `-n\t$tok%val`
+
+	g := GitCmd{CMD: gitPath}
+	cmd := g.Command(context.Background(), &Auth{Username: wantUser, Password: wantVal}, "credential", "fill")
+	cmd.Env = append(cmd.Env, "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1")
+	cmd.Stdin = strings.NewReader("protocol=https\nhost=demo.gitea.com\n\n")
+
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git credential fill failed: %v\n%s", err, out)
+	}
+
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	got := map[string]string{}
+	for _, line := range lines {
+		if k, v, ok := strings.Cut(line, "="); ok {
+			got[k] = v
+		}
+	}
+	if got["username"] != wantUser {
+		t.Errorf("credential username = %q, want %q", got["username"], wantUser)
+	}
+	if got["password"] != wantVal {
+		t.Errorf("credential password = %q, want %q", got["password"], wantVal)
+	}
+}

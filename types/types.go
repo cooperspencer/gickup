@@ -584,6 +584,19 @@ func StatRemoteWithToken(remoteURL, sshURL, token string, repo GenRepo) bool {
 // StatRemoteWithGit checks whether the wiki remote exists using either go-git
 // or the system git binary when useGit is true.
 func StatRemoteWithGit(remoteURL, sshURL, token string, repo GenRepo, useGit bool) bool {
+	return StatRemoteWithTokenUser(remoteURL, sshURL, "x-access-token", token, repo, useGit)
+}
+
+// StatRemoteWithTokenUser checks whether the wiki remote exists using tokenUser
+// as the HTTP basic-auth username when authenticating with token.
+func StatRemoteWithTokenUser(remoteURL, sshURL, tokenUser, token string, repo GenRepo, useGit bool) bool {
+	if tokenUser == "" {
+		tokenUser = repo.Username
+	}
+	if tokenUser == "" {
+		tokenUser = "x-access-token"
+	}
+
 	if useGit {
 		var (
 			wikiURL string
@@ -598,7 +611,7 @@ func StatRemoteWithGit(remoteURL, sshURL, token string, repo GenRepo, useGit boo
 			wikiURL = DotGitRx.ReplaceAllString(remoteURL, ".wiki.git")
 			if token != "" {
 				cmdAuth = &gitcmd.Auth{
-					Username: "x-access-token",
+					Username: tokenUser,
 					Password: token,
 				}
 			} else if repo.Username != "" && repo.Password != "" {
@@ -633,7 +646,7 @@ func StatRemoteWithGit(remoteURL, sshURL, token string, repo GenRepo, useGit boo
 		url = DotGitRx.ReplaceAllString(remoteURL, ".wiki.git")
 		if token != "" {
 			auth = &http.BasicAuth{
-				Username: "x-access-token",
+				Username: tokenUser,
 				Password: token,
 			}
 		} else if repo.Username != "" && repo.Password != "" {

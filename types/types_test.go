@@ -1,11 +1,20 @@
 package types
 
 import (
+	"bufio"
+	"bytes"
 	"context"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/textproto"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -519,4 +528,160 @@ func TestStatRemoteWithGitSupportsSHA256Wiki(t *testing.T) {
 	if !StatRemoteWithGit(baseURL, "", "", GenRepo{}, true) {
 		t.Fatal("StatRemoteWithGit() = false for populated SHA-256 wiki, want true")
 	}
+}
+
+func TestStatRemoteWithTokenUser(t *testing.T) {
+	t.Parallel()
+
+	gitPath, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git is not installed")
+	}
+	execPathOut, err := exec.CommandContext(context.Background(), gitPath, "--exec-path").Output()
+	if err != nil {
+		t.Fatalf("git --exec-path: %v", err)
+	}
+	backend := filepath.Join(strings.TrimSpace(string(execPathOut)), "git-http-backend")
+	if _, err := os.Stat(backend); err != nil {
+		t.Skipf("git-http-backend not available: %v", err)
+	}
+
+	runGit := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.CommandContext(context.Background(), gitPath, args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(),
+			"GIT_CONFIG_GLOBAL="+os.DevNull,
+			"GIT_CONFIG_NOSYSTEM=1",
+			"GIT_AUTHOR_NAME=test",
+			"GIT_AUTHOR_EMAIL=test@example.com",
+			"GIT_COMMITTER_NAME=test",
+			"GIT_COMMITTER_EMAIL=test@example.com",
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+
+	repoRoot := t.TempDir()
+	wikiDir := filepath.Join(repoRoot, "alice", "demo.wiki.git")
+	if err := os.MkdirAll(filepath.Dir(wikiDir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGit("", "init", "--bare", "-q", wikiDir)
+	runGit("", "-C", wikiDir, "symbolic-ref", "HEAD", "refs/heads/main")
+	work := t.TempDir()
+	runGit(work, "init", "-q")
+	if err := os.WriteFile(filepath.Join(work, "Home.md"), []byte("wiki\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(work, "add", ".")
+	runGit(work, "commit", "-q", "-m", "init")
+	runGit(work, "push", "-q", wikiDir, "HEAD:refs/heads/main")
+
+	testCtx := t.Context()
+
+	var mu sync.Mutex
+	var lastUser string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		user, pass, ok := r.BasicAuth()
+		if ok {
+			mu.Lock()
+			lastUser = user
+			mu.Unlock()
+		}
+		if !ok || user != "alice" || pass != "tok123" {
+			w.Header().Set("WWW-Authenticate", `Basic realm="Gitea"`)
+			http.Error(w, "Unauthorized", http.StatusUnauthorized)
+			return
+		}
+		if err := serveGitHTTPBackend(testCtx, w, r, gitPath, repoRoot); err != nil {
+			t.Errorf("serve git-http-backend: %v", err)
+		}
+	}))
+	defer srv.Close()
+
+	baseURL := srv.URL + "/alice/demo.git"
+
+	for _, useGit := range []bool{false, true} {
+		// Default StatRemoteWithGit keeps sending x-access-token (for GitHub compatibility).
+		if StatRemoteWithGit(baseURL, "", "tok123", GenRepo{}, useGit) {
+			t.Fatalf("StatRemoteWithGit(useGit=%v) = true against strict Gitea server, want false", useGit)
+		}
+		mu.Lock()
+		gotDefault := lastUser
+		mu.Unlock()
+		if gotDefault != "x-access-token" {
+			t.Fatalf("StatRemoteWithGit(useGit=%v) username = %q, want x-access-token", useGit, gotDefault)
+		}
+
+		// StatRemoteWithTokenUser sends the specified token owner username.
+		if !StatRemoteWithTokenUser(baseURL, "", "alice", "tok123", GenRepo{}, useGit) {
+			t.Fatalf("StatRemoteWithTokenUser(useGit=%v) = false, want true", useGit)
+		}
+		mu.Lock()
+		gotOwner := lastUser
+		mu.Unlock()
+		if gotOwner != "alice" {
+			t.Fatalf("StatRemoteWithTokenUser(useGit=%v) username = %q, want alice", useGit, gotOwner)
+		}
+	}
+}
+
+func serveGitHTTPBackend(ctx context.Context, w http.ResponseWriter, r *http.Request, gitPath, repoRoot string) error {
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		http.Error(w, "failed to read request body", http.StatusInternalServerError)
+		return err
+	}
+
+	cmd := exec.CommandContext(ctx, gitPath, "http-backend")
+	env := append(os.Environ(),
+		"GIT_PROJECT_ROOT="+repoRoot,
+		"GIT_HTTP_EXPORT_ALL=1",
+		"REQUEST_METHOD="+r.Method,
+		"PATH_INFO="+r.URL.Path,
+		"QUERY_STRING="+r.URL.RawQuery,
+		"CONTENT_TYPE="+r.Header.Get("Content-Type"),
+		"CONTENT_LENGTH="+strconv.Itoa(len(body)),
+	)
+	if proto := r.Header.Get("Git-Protocol"); proto != "" {
+		env = append(env, "HTTP_GIT_PROTOCOL="+proto)
+	}
+	if enc := r.Header.Get("Content-Encoding"); enc != "" {
+		env = append(env, "HTTP_CONTENT_ENCODING="+enc)
+	}
+	cmd.Env = env
+	cmd.Stdin = bytes.NewReader(body)
+
+	out, err := cmd.Output()
+	if err != nil {
+		http.Error(w, "git-http-backend failed", http.StatusInternalServerError)
+		return err
+	}
+
+	br := bufio.NewReader(bytes.NewReader(out))
+	hdr, err := textproto.NewReader(br).ReadMIMEHeader()
+	if err != nil && !errors.Is(err, io.EOF) {
+		http.Error(w, "invalid cgi headers", http.StatusInternalServerError)
+		return err
+	}
+
+	statusCode := http.StatusOK
+	if statusVal := hdr.Get("Status"); statusVal != "" {
+		codeStr, _, _ := strings.Cut(statusVal, " ")
+		if code, parseErr := strconv.Atoi(codeStr); parseErr == nil {
+			statusCode = code
+		}
+		hdr.Del("Status")
+	}
+
+	for key, vals := range hdr {
+		for _, val := range vals {
+			w.Header().Add(key, val)
+		}
+	}
+	w.WriteHeader(statusCode)
+	_, err = io.Copy(w, br)
+	return err
 }
