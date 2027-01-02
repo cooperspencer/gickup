@@ -475,6 +475,60 @@ func TestLocallyDryRunWithMissingDestinationDirSucceeds(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // Mutates globals.
+func TestLocallyWritesDescription(t *testing.T) {
+	modes := []struct {
+		name   string
+		bare   bool
+		mirror bool
+		gitCMD bool
+		want   string
+	}{
+		{name: "regular", want: "repo/.git/description"},
+		{name: "bare", bare: true, want: "repo.git/description"},
+		{name: "mirror", mirror: true, want: "repo.git/description"},
+		{name: "bare mirror", bare: true, mirror: true, want: "repo.git/description"},
+		{name: "regular with git", gitCMD: true, want: "repo/.git/description"},
+		{name: "mirror with git", mirror: true, gitCMD: true, want: "repo.git/description"},
+	}
+
+	for _, mode := range modes {
+		t.Run(mode.name, func(t *testing.T) {
+			git := requireGit(t)
+			url, _ := newRemote(t, git, true)
+			l := types.Local{Path: t.TempDir(), Bare: mode.bare, Mirror: mode.mirror, GitCMD: mode.gitCMD}
+			buf := captureLogs(t)
+
+			// first run clones, second run updates, an empty description keeps the last one
+			for _, step := range []struct{ description, want string }{
+				{"first description", "first description\n"},
+				{"second description", "second description\n"},
+				{"", "second description\n"},
+			} {
+				repo := testRepo(url)
+				repo.Description = step.description
+
+				if !Locally(repo, l, false) {
+					t.Fatalf("Locally() = false, want true, logs:\n%s", buf)
+				}
+
+				got, err := os.ReadFile(filepath.Join(l.Path, mode.want))
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				if string(got) != step.want {
+					t.Errorf("description = %q, want %q", got, step.want)
+				}
+			}
+
+			if code := logger.GetExitCode(); code != 0 {
+				t.Errorf("exit code = %d, want 0, logs:\n%s", code, buf)
+			}
+		})
+	}
+}
+
 func runGitOut(t *testing.T, git, dir string, args ...string) string {
 	t.Helper()
 
