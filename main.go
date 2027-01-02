@@ -53,7 +53,7 @@ import (
 
 var cli struct {
 	WebUI       string   `flag name:"webui" placeholder:"ADDR" help:"Start the web interface at this address, even without a configuration file (e.g. :8080; overrides webui.addr)."`
-	Configfiles []string `arg name:"conf" help:"Path to the configfile." default:"conf.yml"`
+	Configfiles []string `arg name:"conf" help:"Path to the configfile. Use - to read the config from stdin." default:"conf.yml"`
 	Version     bool     `flag name:"version" help:"Show version."`
 	Dry         bool     `flag name:"dryrun" help:"Make a dry-run."`
 	Debug       bool     `flag name:"debug" help:"Output debug messages"`
@@ -65,7 +65,7 @@ var version = "unknown"
 
 func readConfigFileWithErr(configfile string) ([]*types.Conf, error) {
 	conf := []*types.Conf{}
-	cfgdata, err := os.Open(filepath.Clean(configfile))
+	cfgdata, err := openConfig(configfile)
 	if err != nil {
 		return nil, fmt.Errorf("cannot open config file from %s: %w", types.Red(configfile), err)
 	}
@@ -116,6 +116,17 @@ func inheritMetrics(target, primary *types.Conf) {
 
 func isWikiRepo(name string) bool {
 	return strings.HasSuffix(name, ".wiki") || strings.HasSuffix(name, "-docs")
+}
+
+// openConfig opens the config at the given path. A path of "-" reads the
+// config from stdin, so a script can generate it and pipe it in. Stdin is
+// not closed, because the process still owns it.
+func openConfig(configfile string) (io.ReadCloser, error) {
+	if configfile == "-" {
+		return io.NopCloser(os.Stdin), nil
+	}
+
+	return os.Open(filepath.Clean(configfile))
 }
 
 func readConfigFile(configfile string) []*types.Conf {
@@ -1739,9 +1750,13 @@ func main() {
 		for i, f := range cli.Configfiles {
 			log.Info().Str("file", f).
 				Msgf("Reading %s", types.Green(f))
-			absf, err := filepath.Abs(f)
-			if err != nil {
-				log.Panic().Err(err).Msgf("there is an issue with %s", f)
+			absf := f
+			if f != "-" {
+				var err error
+				absf, err = filepath.Abs(f)
+				if err != nil {
+					log.Panic().Err(err).Msgf("there is an issue with %s", f)
+				}
 			}
 			cli.Configfiles[i] = absf
 			base := filepath.Base(absf)

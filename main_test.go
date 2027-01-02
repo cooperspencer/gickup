@@ -379,6 +379,33 @@ func TestReadConfigFileWithErrHandlesEmptyAndInvalidFiles(t *testing.T) {
 	}
 }
 
+func TestReadConfigFromStdin(t *testing.T) {
+	config := "cron: \"0 0 * * *\"\n"
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("pipe: %v", err)
+	}
+	if _, err := w.WriteString(config); err != nil {
+		t.Fatalf("write stdin: %v", err)
+	}
+	w.Close()
+
+	orig := os.Stdin
+	os.Stdin = r
+	t.Cleanup(func() { os.Stdin = orig })
+
+	confs, err := readConfigFileWithErr("-")
+	if err != nil {
+		t.Fatalf("read config from stdin: %v", err)
+	}
+	if len(confs) != 1 {
+		t.Fatalf("got %d configs, want 1", len(confs))
+	}
+	if confs[0].Cron != "0 0 * * *" {
+		t.Fatalf("cron = %q, want the value piped in", confs[0].Cron)
+	}
+}
+
 func TestRunBackupDoesNotMutatePushConfigEnvVarNames(t *testing.T) {
 	const envKey = "TEST_GICKUP_NTFY_ENV"
 	t.Setenv(envKey, "resolved-secret-value")
