@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 )
 
@@ -187,6 +188,55 @@ func (g GitCmd) FetchRefs(path string, auth *Auth) error {
 	args := []string{"-C", path, "fetch", "origin", "+refs/*:refs/*", "--force"}
 	cmd := g.Command(context.Background(), auth, args...)
 	return run(cmd, auth)
+}
+
+// KeepRefsDir writes a packed ref as a loose file when the bare repository at
+// path has nothing in refs/. Uploads only copy files, and without refs/ Git
+// doesn't recognize the repository.
+func (g GitCmd) KeepRefsDir(path string) error {
+	refsDir := filepath.Join(path, "refs")
+	hasFile := false
+	err := filepath.WalkDir(refsDir, func(_ string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !d.IsDir() {
+			hasFile = true
+			return filepath.SkipAll
+		}
+		return nil
+	})
+	if err != nil || hasFile {
+		return err
+	}
+
+	output, err := runOutput(
+		g.Command(context.Background(), nil, "-C", path, "for-each-ref", "--format=%(HEAD)%(objectname) %(refname)"),
+		nil,
+	)
+	if err != nil {
+		return err
+	}
+
+	// Prefer the default branch, marked with "*".
+	refs := strings.Split(strings.TrimRight(output, "\n"), "\n")
+	chosen := refs[0]
+	for _, ref := range refs {
+		if strings.HasPrefix(ref, "*") {
+			chosen = ref
+			break
+		}
+	}
+	hash, name, ok := strings.Cut(strings.TrimLeft(chosen, "* "), " ")
+	if !ok {
+		return nil
+	}
+
+	file := filepath.Join(path, filepath.FromSlash(name))
+	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(file, []byte(hash+"\n"), 0o644)
 }
 
 func (g GitCmd) TrackRemoteBranches(path string) error {

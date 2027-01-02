@@ -702,7 +702,7 @@ func TestTempCloneAndRemotePushWithGitSupportsSHA256(t *testing.T) {
 
 	// Bare temp clone (used by S3 / AzureBlob / WebDAV).
 	bareDir := filepath.Join(t.TempDir(), "bare.git")
-	if err := TempCloneBareWithGit(testRepo(url), bareDir); err != nil {
+	if err := TempCloneBareWithGit(testRepo(url), bareDir, false); err != nil {
 		t.Fatalf("TempCloneBareWithGit() error = %v", err)
 	}
 	if got := runGitOut(t, git, bareDir, "rev-parse", "--show-object-format"); got != "sha256" {
@@ -714,7 +714,7 @@ func TestTempCloneAndRemotePushWithGitSupportsSHA256(t *testing.T) {
 
 	// Empty SHA-256 repo returns ErrEmptyRemoteRepository.
 	emptyURL, _, _ := newSHA256Remote(t, git, false)
-	if err := TempCloneBareWithGit(testRepo(emptyURL), filepath.Join(t.TempDir(), "empty.git")); !errors.Is(err, transport.ErrEmptyRemoteRepository) {
+	if err := TempCloneBareWithGit(testRepo(emptyURL), filepath.Join(t.TempDir(), "empty.git"), false); !errors.Is(err, transport.ErrEmptyRemoteRepository) {
 		t.Fatalf("TempCloneBareWithGit(empty) error = %v, want ErrEmptyRemoteRepository", err)
 	}
 
@@ -737,5 +737,102 @@ func TestTempCloneAndRemotePushWithGitSupportsSHA256(t *testing.T) {
 	}
 	if tags := runGitOut(t, git, destDir, "tag"); tags != "v1.0.0" {
 		t.Fatalf("pushed tags = %q, want v1.0.0", tags)
+	}
+}
+
+// copyFiles copies like the S3, Azure Blob and WebDAV uploads: files only.
+func copyFiles(t *testing.T, src string) string {
+	t.Helper()
+
+	dst := filepath.Join(t.TempDir(), "restored")
+	err := filepath.WalkDir(src, func(p string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		rel, err := filepath.Rel(src, p)
+		if err != nil {
+			return err
+		}
+		data, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(dst, rel)
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return err
+		}
+		return os.WriteFile(target, data, 0o644)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return dst
+}
+
+//nolint:paralleltest // Mutates git environment via requireGit.
+func TestTempCloneBareIsValidWithoutEmptyDirs(t *testing.T) {
+	withGit := func(repo types.Repo, dir string) error {
+		return TempCloneBareWithGit(repo, dir, false)
+	}
+	withLFS := func(repo types.Repo, dir string) error {
+		repo.Origin.LFS = true
+		_, err := TempCloneBare(repo, dir, false)
+		return err
+	}
+	branch := func(*testing.T, string, string) {}
+	missingHead := func(t *testing.T, git, remote string) {
+		t.Helper()
+		runGit(t, git, remote, "symbolic-ref", "HEAD", "refs/heads/gone")
+	}
+	onlyTag := func(t *testing.T, git, remote string) {
+		t.Helper()
+		runGit(t, git, remote, "tag", "-a", "-m", "v1", "v1", "main")
+		runGit(t, git, remote, "update-ref", "-d", "refs/heads/main")
+	}
+
+	for _, tt := range []struct {
+		name    string
+		clone   func(types.Repo, string) error
+		prepare func(t *testing.T, git, remote string)
+	}{
+		{"git command", withGit, branch},
+		{"lfs", withLFS, branch},
+		{"HEAD points to a missing branch", withGit, missingHead},
+		{"only an annotated tag", withGit, onlyTag},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			git := requireGit(t)
+			fakeGit(t, git)
+			url, remote := newRemote(t, git, true)
+			tt.prepare(t, git, remote)
+
+			clone := filepath.Join(t.TempDir(), "clone")
+			if err := tt.clone(testRepo(url), clone); err != nil {
+				t.Fatal(err)
+			}
+
+			restored := copyFiles(t, clone)
+			runGit(t, git, "", "--git-dir", restored, "fsck", "--strict")
+			want := runGitOut(t, git, remote, "show-ref")
+			if got := runGitOut(t, git, "", "--git-dir", restored, "show-ref"); got != want {
+				t.Errorf("restored refs = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+//nolint:paralleltest // Mutates git environment via requireGit.
+func TestTempCloneBareLeavesZippedClonesAlone(t *testing.T) {
+	git := requireGit(t)
+	url, _ := newRemote(t, git, true)
+
+	clone := filepath.Join(t.TempDir(), "clone")
+	if err := TempCloneBareWithGit(testRepo(url), clone, true); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := os.Stat(filepath.Join(clone, "refs", "heads", "main")); !os.IsNotExist(err) {
+		t.Errorf("loose ref in a zipped clone: %v", err)
 	}
 }
