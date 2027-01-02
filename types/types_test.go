@@ -57,6 +57,7 @@ func TestDestinationCount(t *testing.T) {
 		Local:     []Local{{}},
 		Github:    []GenRepo{{}},
 		Gitea:     []GenRepo{{}},
+		Gitee:     []GenRepo{{}},
 		Gogs:      []GenRepo{{}},
 		OneDev:    []GenRepo{{}},
 		Sourcehut: []GenRepo{{}},
@@ -65,7 +66,7 @@ func TestDestinationCount(t *testing.T) {
 		AzureBlob: []AzureBlob{{}},
 	}
 
-	if got, want := dest.Count(), 11; got != want {
+	if got, want := dest.Count(), 12; got != want {
 		t.Fatalf("count = %d, want %d", got, want)
 	}
 }
@@ -78,6 +79,7 @@ func TestSourceCount(t *testing.T) {
 		Gitlab:    []GenRepo{{}},
 		Github:    []GenRepo{{}, {}},
 		Gitea:     []GenRepo{{}},
+		Gitee:     []GenRepo{{}},
 		BitBucket: []GenRepo{{}},
 		OneDev:    []GenRepo{{}},
 		Sourcehut: []GenRepo{{}},
@@ -85,7 +87,7 @@ func TestSourceCount(t *testing.T) {
 		Any:       []GenRepo{{}},
 	}
 
-	if got, want := source.Count(), 10; got != want {
+	if got, want := source.Count(), 11; got != want {
 		t.Fatalf("count = %d, want %d", got, want)
 	}
 }

@@ -221,6 +221,63 @@
                         "additionalProperties": false
                     }
                 },
+                "gitee": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "token": {
+                                "$ref": "#/definitions/source/properties/token"
+                            },
+                            "token_file": {
+                                "$ref": "#/definitions/source/properties/token_file"
+                            },
+                            "url": {
+                                "$ref": "#/definitions/source/properties/url"
+                            },
+                            "user": {
+                                "$ref": "#/definitions/source/properties/user"
+                            },
+                            "organization": {
+                                "$ref": "#/definitions/source/properties/organization"
+                            },
+                            "username": {
+                                "$ref": "#/definitions/source/properties/username"
+                            },
+                            "password": {
+                                "$ref": "#/definitions/source/properties/password"
+                            },
+                            "ssh": {
+                                "$ref": "#/definitions/source/properties/ssh"
+                            },
+                            "sshkey": {
+                                "$ref": "#/definitions/source/properties/sshkey"
+                            },
+                            "exclude": {
+                                "$ref": "#/definitions/source/properties/exclude"
+                            },
+                            "include": {
+                                "$ref": "#/definitions/source/properties/include"
+                            },
+                            "excludeorgs": {
+                                "$ref": "#/definitions/source/properties/excludeorgs"
+                            },
+                            "includeorgs": {
+                                "$ref": "#/definitions/source/properties/includeorgs"
+                            },
+                            "wiki": {
+                                "$ref": "#/definitions/source/properties/wiki"
+                            },
+                            "issues": {
+                                "$ref": "#/definitions/source/properties/issues"
+                            },
+                            "filter": {
+                                "$ref": "#/definitions/filter"
+                            }
+                        },
+                        "additionalProperties": false
+                    }
+                },
                 "gogs": {
                     "type": "array",
                     "items": {
@@ -836,6 +893,45 @@
                             },
                             "visibility": {
                                 "$ref": "#/definitions/visibility"
+                            }
+                        },
+                        "additionalProperties": false
+                    }
+                },
+                "gitee": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "token": {
+                                "$ref": "#/definitions/destination/properties/token"
+                            },
+                            "token_file": {
+                                "$ref": "#/definitions/destination/properties/token_file"
+                            },
+                            "url": {
+                                "$ref": "#/definitions/destination/properties/url"
+                            },
+                            "organization": {
+                                "$ref": "#/definitions/destination/properties/organization"
+                            },
+                            "ssh": {
+                                "$ref": "#/definitions/destination/properties/ssh"
+                            },
+                            "sshkey": {
+                                "$ref": "#/definitions/destination/properties/sshkey"
+                            },
+                            "force": {
+                                "$ref": "#/definitions/destination/properties/force"
+                            },
+                            "visibility": {
+                                "type": "object",
+                                "properties": {
+                                    "repositories": {
+                                        "$ref": "#/definitions/visibility/properties/repositories"
+                                    }
+                                },
+                                "additionalProperties": false
                             }
                         },
                         "additionalProperties": false

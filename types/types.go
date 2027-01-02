@@ -28,6 +28,7 @@ type Destination struct {
 	Local     []Local      `yaml:"local"`
 	Github    []GenRepo    `yaml:"github"`
 	Gitea     []GenRepo    `yaml:"gitea"`
+	Gitee     []GenRepo    `yaml:"gitee"`
 	Gogs      []GenRepo    `yaml:"gogs"`
 	OneDev    []GenRepo    `yaml:"onedev"`
 	Sourcehut []GenRepo    `yaml:"sourcehut"`
@@ -42,6 +43,7 @@ type Destination struct {
 func (dest Destination) Count() int {
 	return len(dest.Gogs) +
 		len(dest.Gitea) +
+		len(dest.Gitee) +
 		len(dest.Local) +
 		len(dest.Github) +
 		len(dest.Gitlab) +
@@ -255,6 +257,7 @@ type Source struct {
 	Gitlab    []GenRepo `yaml:"gitlab"`
 	Github    []GenRepo `yaml:"github"`
 	Gitea     []GenRepo `yaml:"gitea"`
+	Gitee     []GenRepo `yaml:"gitee"`
 	BitBucket []GenRepo `yaml:"bitbucket"`
 	OneDev    []GenRepo `yaml:"onedev"`
 	Sourcehut []GenRepo `yaml:"sourcehut"`
@@ -267,6 +270,7 @@ type Source struct {
 func (source Source) Count() int {
 	return len(source.Gogs) +
 		len(source.Gitea) +
+		len(source.Gitee) +
 		len(source.BitBucket) +
 		len(source.Github) +
 		len(source.Gitlab) +
