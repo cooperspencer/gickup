@@ -836,3 +836,136 @@ func TestTempCloneBareLeavesZippedClonesAlone(t *testing.T) {
 		t.Errorf("loose ref in a zipped clone: %v", err)
 	}
 }
+
+// eagerGC makes gc --auto combine two packs already, and prune by default.
+func eagerGC(t *testing.T) {
+	t.Helper()
+	t.Setenv("GIT_CONFIG_COUNT", "2")
+	t.Setenv("GIT_CONFIG_KEY_0", "gc.autoPackLimit")
+	t.Setenv("GIT_CONFIG_VALUE_0", "1")
+	t.Setenv("GIT_CONFIG_KEY_1", "gc.pruneExpire")
+	t.Setenv("GIT_CONFIG_VALUE_1", "now")
+}
+
+//nolint:paralleltest // Mutates globals.
+func TestLocallyGC(t *testing.T) {
+	for _, mode := range []struct {
+		name   string
+		local  types.Local
+		gitDir string
+	}{
+		{"mirror", types.Local{Mirror: true}, "repo.git"},
+		{"bare", types.Local{Bare: true}, "repo.git"},
+		{"regular", types.Local{}, "repo/.git"},
+		{"mirror with git", types.Local{Mirror: true, GitCMD: true}, "repo.git"},
+		{"regular with git", types.Local{GitCMD: true}, "repo/.git"},
+	} {
+		t.Run(mode.name, func(t *testing.T) {
+			git := requireGit(t)
+			eagerGC(t)
+			url, remote := newRemote(t, git, true)
+			l := mode.local
+			l.Path = t.TempDir()
+			l.GC = true
+			gitDir := filepath.Join(l.Path, mode.gitDir)
+			buf := captureLogs(t)
+
+			// the first run clones, the second one updates the packed repository
+			for _, name := range []string{"one", "two"} {
+				commit := runGitOut(t, git, remote, "commit-tree", "-p", "main", "-m", name, "main^{tree}")
+				runGit(t, git, remote, "update-ref", "refs/heads/main", commit)
+				runGit(t, git, remote, "branch", name, commit)
+				runGit(t, git, remote, "tag", "-a", "-m", name, "v-"+name, commit)
+
+				if !Locally(testRepo(url), l, false) {
+					t.Fatalf("Locally() = false, want true, logs:\n%s", buf)
+				}
+
+				if _, err := os.Stat(filepath.Join(gitDir, "refs", "heads", "main")); !os.IsNotExist(err) {
+					t.Errorf("run %s: main is still a loose ref: %v", name, err)
+				}
+
+				if packs, _ := filepath.Glob(filepath.Join(gitDir, "objects", "pack", "*.pack")); len(packs) != 1 {
+					t.Errorf("run %s: packs = %v, want 1", name, packs)
+				}
+
+				got := runGitOut(t, git, gitDir, "show-ref")
+				for _, ref := range strings.Split(runGitOut(t, git, remote, "show-ref"), "\n") {
+					if !strings.Contains(got, ref) {
+						t.Errorf("run %s: %q is missing in:\n%s", name, ref, got)
+					}
+				}
+			}
+		})
+	}
+}
+
+//nolint:paralleltest // Mutates globals.
+func TestLocallyGCKeepsForcePushedCommits(t *testing.T) {
+	git := requireGit(t)
+	eagerGC(t)
+	url, remote := newRemote(t, git, true)
+	l := testLocal(t, false)
+	l.GC = true
+	buf := captureLogs(t)
+
+	base := runGitOut(t, git, remote, "rev-parse", "main")
+
+	var commits []string
+	for _, name := range []string{"one", "two"} {
+		commit := runGitOut(t, git, remote, "commit-tree", "-p", base, "-m", name, "main^{tree}")
+		runGit(t, git, remote, "update-ref", "refs/heads/main", commit)
+
+		commits = append(commits, commit)
+
+		if !Locally(testRepo(url), l, false) {
+			t.Fatalf("Locally() = false, want true, logs:\n%s", buf)
+		}
+	}
+
+	// nothing references the first commit anymore
+	runGit(t, git, filepath.Join(l.Path, testRepoName), "cat-file", "-e", commits[0])
+}
+
+//nolint:paralleltest // Mutates globals.
+func TestLocallyGCFailureIsWarning(t *testing.T) {
+	git := requireGit(t)
+	fakeGit(t, git, "pack-refs")
+	url, _ := newRemote(t, git, true)
+	l := testLocal(t, false)
+	l.GC = true
+	buf := captureLogs(t)
+
+	if !Locally(testRepo(url), l, false) {
+		t.Error("Locally() = false, want true")
+	}
+
+	if code := logger.GetExitCode(); code != 0 {
+		t.Errorf("exit code = %d, want 0", code)
+	}
+
+	if warnings := logLines(buf, "warn"); len(warnings) != 1 || !strings.Contains(warnings[0], noSpaceMsg) {
+		t.Errorf("warnings = %v, want one with %q", warnings, noSpaceMsg)
+	}
+}
+
+//nolint:paralleltest // Mutates globals.
+func TestLocallyGCOffOrDryRunChangesNothing(t *testing.T) {
+	git := requireGit(t)
+	url, _ := newRemote(t, git, true)
+	l := testLocal(t, false)
+	buf := captureLogs(t)
+
+	Locally(testRepo(url), l, false) // without the option
+
+	l.GC = true
+	Locally(testRepo(url), l, true) // dry run
+
+	if _, err := os.Stat(filepath.Join(l.Path, testRepoName, "refs", "heads", "main")); err != nil {
+		t.Errorf("main is no longer a loose ref: %v", err)
+	}
+
+	if warnings := logLines(buf, "warn"); len(warnings) > 0 {
+		t.Errorf("unexpected warnings: %v", warnings)
+	}
+}

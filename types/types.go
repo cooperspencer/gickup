@@ -78,6 +78,7 @@ type Local struct {
 	Keep       int    `yaml:"keep"`
 	LFS        bool   `yaml:"lfs"`
 	GitCMD     bool   `yaml:"gitcmd"`
+	GC         bool   `yaml:"gc"`
 }
 
 // WebUIConfig holds web interface settings.

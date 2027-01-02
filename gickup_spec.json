@@ -684,6 +684,10 @@
                             "gitcmd": {
                                 "type": "boolean",
                                 "description": "uses the git command instead of go-git to clone and update repositories"
+                            },
+                            "gc": {
+                                "type": "boolean",
+                                "description": "keeps the number of files small by packing refs after every run and packs once there are more than 50, requires git"
                             }
                         },
                         "required": [

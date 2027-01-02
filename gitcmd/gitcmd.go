@@ -190,6 +190,19 @@ func (g GitCmd) FetchRefs(path string, auth *Auth) error {
 	return run(cmd, auth)
 }
 
+// GC keeps the number of files small. Refs are packed on every run, but packs are
+// only combined once there are more than 50, because that rewrites the repository.
+func (g GitCmd) GC(path string) error {
+	cmd := g.Command(context.Background(), nil, "-C", path, "pack-refs", "--all")
+	if err := run(cmd, nil); err != nil {
+		return err
+	}
+
+	// By default, gc --auto detaches and would be killed together with a container.
+	cmd = g.Command(context.Background(), nil, "-C", path, "-c", "gc.autoDetach=false", "gc", "--auto", "--no-prune")
+	return run(cmd, nil)
+}
+
 // KeepRefsDir writes a packed ref as a loose file when the bare repository at
 // path has nothing in refs/. Uploads only copy files, and without refs/ Git
 // doesn't recognize the repository.
