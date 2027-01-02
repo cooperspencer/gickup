@@ -88,7 +88,7 @@ func Locally(repo types.Repo, l types.Local, dry bool) bool {
 	sub := logger.CreateSubLogger("stage", "locally", "path", l.Path)
 	useGit := l.LFS || l.GitCMD
 	var gitc gitcmd.GitCmd
-	if useGit {
+	if useGit || l.GC {
 		g, err := newGitCmd(l.LFS)
 		if err != nil {
 			sub.Error().
@@ -284,6 +284,14 @@ func Locally(repo types.Repo, l types.Local, dry bool) bool {
 				sub.Error().
 					Str("repo", repo.Name).
 					Msg(err.Error())
+			}
+		}
+
+		if l.GC && !dry {
+			if err := gitc.GC(filepath.Join(l.Path, repo.Name)); err != nil {
+				sub.Warn().
+					Str("repo", repo.Name).Err(err).
+					Msg("git gc failed")
 			}
 		}
 

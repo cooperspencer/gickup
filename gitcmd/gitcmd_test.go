@@ -50,6 +50,7 @@ func TestWrappersReturnGitStderr(t *testing.T) {
 		"NewRemote":           func() error { return g.NewRemote("origin", "https://example.com/r.git", dir) },
 		"Push":                func() error { return g.Push(dir, "origin", nil) },
 		"Checkout":            func() error { return g.Checkout(dir, "main") },
+		"GC":                  func() error { return g.GC(dir) },
 		"SSHPush":             func() error { return g.SSHPush(dir, "origin", "/tmp/id_rsa") },
 	}
 
